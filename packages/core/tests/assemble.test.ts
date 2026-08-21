@@ -46,4 +46,17 @@ describe("assembleContext", () => {
     expect(parts.prompt.endsWith("foobaz")).toBe(true);
     expect(parts.suffix).toBe("\nbar");
   });
+
+  it("prepends semantic context before the current file banner", () => {
+    const parts = assembleContext(
+      input({
+        text: "function foo() {\n  return\n}\n",
+        cursorOffset: 20,
+        semantic: "// imports: foo\n// function foo",
+      }),
+      DEFAULT_FIM_CONFIG,
+    );
+    expect(parts.prompt.startsWith("// imports: foo\n// function foo\n// file: src/a.ts")).toBe(true);
+    expect(parts.semanticChars).toBeGreaterThan(0);
+  });
 });

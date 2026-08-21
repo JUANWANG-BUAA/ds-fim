@@ -24,6 +24,7 @@ export type CompleteInput = {
   cursorOffset: number;
   extras: ExtraFile[];
   selectedCompletionText?: string;
+  semantic?: string;
 };
 
 export type ContextParts = {
@@ -34,6 +35,7 @@ export type ContextParts = {
   prompt: string;
   suffix: string;
   extrasChars: number;
+  semanticChars: number;
   headerChars: number;
   nearChars: number;
   suffixChars: number;

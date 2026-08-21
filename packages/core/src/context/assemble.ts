@@ -23,12 +23,14 @@ export function assembleContext(input: CompleteInput, config: FimConfig): Contex
 
   const extras = formatExtras(input.extras, config);
   const extrasText = extras.slice(0, config.extrasBudgetChars);
-  const remaining = Math.max(0, config.maxInputChars - extrasText.length);
+  const semanticText = input.semantic?.trim() ?? "";
+  const semanticBlock = semanticText ? `${semanticText}\n` : "";
+  const remaining = Math.max(0, config.maxInputChars - extrasText.length - semanticText.length);
 
   const windowed = windowPrefix(fullPrefix, remaining, config.headerChars, input.languageId);
   const suffix = windowSuffix(fullSuffix, config.maxSuffixChars);
   const currentBanner = fileBanner(input.filepath, input.languageId);
-  const body = `${currentBanner}${windowed.text}`;
+  const body = `${semanticBlock}${currentBanner}${windowed.text}`;
 
   const prompt = extrasText
     ? `${extrasText}${extrasText.endsWith("\n") ? "" : "\n"}${body}`
@@ -42,6 +44,7 @@ export function assembleContext(input: CompleteInput, config: FimConfig): Contex
     prompt,
     suffix,
     extrasChars: extrasText.length,
+    semanticChars: semanticText.length,
     headerChars: windowed.header.length,
     nearChars: windowed.near.length,
     suffixChars: suffix.length,

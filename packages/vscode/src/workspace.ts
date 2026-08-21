@@ -1,6 +1,7 @@
 import type { CompleteInput, ExtraFile, FimConfig } from "@ds-fim/core";
 import * as vscode from "vscode";
 import type { CodebaseContext } from "./codebase-context.ts";
+import { buildSemanticContext } from "./semantic-context.ts";
 import type { TabLru } from "./tab-lru.ts";
 
 const MAX_DOC_CHARS = 200_000;
@@ -92,6 +93,10 @@ export async function collectInput(
     cursorOffset: document.offsetAt(position),
     extras,
   };
+  const semantic = await buildSemanticContext(document, position);
+  if (semantic) {
+    input.semantic = semantic;
+  }
   if (selectedCompletionText) {
     input.selectedCompletionText = selectedCompletionText;
   }
