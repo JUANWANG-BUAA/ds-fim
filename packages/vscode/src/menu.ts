@@ -1,19 +1,21 @@
-import type { FimModelAlias } from "@ds-fim/core";
+import type { FimContextMode, FimModelAlias } from "@ds-fim/core";
 import * as vscode from "vscode";
 import { COMMAND } from "./ids.ts";
-import { isEnabled, readModelAlias, updateEnable, updateModelAlias } from "./settings.ts";
+import { isEnabled, readContextMode, readModelAlias, updateEnable, updateModelAlias, updateSettings } from "./settings.ts";
 import type { ApiKeyStore } from "./secrets.ts";
 import { syncStatus, type FimStatusBar } from "./statusBar.ts";
 
 type MenuPick = vscode.QuickPickItem & {
-  action?: "toggle" | "model" | "command";
+  action?: "toggle" | "model" | "context" | "command";
   alias?: FimModelAlias;
+  contextMode?: FimContextMode;
   command?: string;
 };
 
 export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): Promise<void> {
   const enabled = isEnabled();
   const current = readModelAlias();
+  const currentMode = readContextMode();
   const hasKey = Boolean(await keys.get());
 
   const items: MenuPick[] = [
@@ -40,6 +42,35 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
       picked: current === "pro",
       action: "model",
       alias: "pro",
+    },
+    { label: "", kind: vscode.QuickPickItemKind.Separator },
+    {
+      label: vscode.l10n.t("$(speed) Context: Fast"),
+      description: vscode.l10n.t("Tiny context, fastest"),
+      picked: currentMode === "fast",
+      action: "context",
+      contextMode: "fast",
+    },
+    {
+      label: vscode.l10n.t("$(balance) Context: Balanced"),
+      description: vscode.l10n.t("Current file + open tabs"),
+      picked: currentMode === "balanced",
+      action: "context",
+      contextMode: "balanced",
+    },
+    {
+      label: vscode.l10n.t("$(database) Context: Rich"),
+      description: vscode.l10n.t("Codebase-aware"),
+      picked: currentMode === "rich",
+      action: "context",
+      contextMode: "rich",
+    },
+    {
+      label: vscode.l10n.t("$(settings-gear) Context: Custom"),
+      description: vscode.l10n.t("Use individual settings"),
+      picked: currentMode === "custom",
+      action: "context",
+      contextMode: "custom",
     },
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     {
@@ -81,16 +112,6 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
       action: "command",
       command: COMMAND.testApiKey,
     },
-    {
-      label: vscode.l10n.t("$(wand) Suggest Config"),
-      action: "command",
-      command: COMMAND.suggestConfig,
-    },
-    {
-      label: vscode.l10n.t("$(graph-line) Feedback Stats"),
-      action: "command",
-      command: COMMAND.showFeedback,
-    },
   ];
 
   if (hasKey) {
@@ -117,6 +138,11 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
   }
   if (picked.action === "model" && picked.alias) {
     await updateModelAlias(picked.alias);
+    await syncStatus(status, hasKey);
+    return;
+  }
+  if (picked.action === "context" && picked.contextMode) {
+    await updateSettings({ contextMode: picked.contextMode });
     await syncStatus(status, hasKey);
     return;
   }
