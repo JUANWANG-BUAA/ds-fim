@@ -20,6 +20,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const tabs = new TabLru();
   const engine = new FimEngine(new DynamicFimClient(readFimConfig));
   const codebase = new CodebaseContext();
+  const codebaseWatcher = vscode.workspace.createFileSystemWatcher(
+    "**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,rs,java,kt,cs,cpp,c,h,hpp,vue,svelte,php,rb,swift}",
+  );
+  const invalidateCodebase = (): void => codebase.invalidate();
+  codebaseWatcher.onDidChange(invalidateCodebase);
+  codebaseWatcher.onDidCreate(invalidateCodebase);
+  codebaseWatcher.onDidDelete(invalidateCodebase);
   const feedback = new FeedbackTracker(context.globalState);
   const provider = new DsFimCompletionProvider(engine, keys, status, tabs, output, hub, codebase, feedback);
   const sidebar = new DsFimSidebarProvider(keys, status, provider, feedback);
@@ -39,6 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     output,
     status,
     hub,
+    codebaseWatcher,
     feedback,
     vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar, {
       webviewOptions: { retainContextWhenHidden: true },

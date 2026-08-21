@@ -90,10 +90,23 @@ export class CodebaseContext {
   private indexedAt = 0;
   private readonly fileCache = new Map<string, { text: string; expiresAt: number }>();
   private readonly fileCacheTtlMs = 30_000;
+  private readonly relatedCache = new Map<string, { key: string; files: ExtraFile[]; expiresAt: number }>();
+  private readonly relatedCacheTtlMs = 3_000;
+
+  invalidate(): void {
+    this.files = undefined;
+    this.fileCache.clear();
+    this.relatedCache.clear();
+  }
 
   async relatedFiles(currentUri: vscode.Uri, currentText: string, config: FimConfig): Promise<ExtraFile[]> {
     if (config.maxCodebaseFiles <= 0 || config.codebaseBudgetChars <= 0) {
       return [];
+    }
+    const cacheKey = `${currentUri.toString()}\0${currentText.length}\0${currentText.slice(-200)}`;
+    const cached = this.relatedCache.get(currentUri.toString());
+    if (cached && cached.key === cacheKey && cached.expiresAt > Date.now()) {
+      return cached.files;
     }
     await this.ensureIndex();
     if (!this.files) {
@@ -139,6 +152,11 @@ export class CodebaseContext {
       result.push(extra);
       budget -= extra.text.length + extra.filepath.length + 64;
     }
+    this.relatedCache.set(currentUri.toString(), {
+      key: cacheKey,
+      files: result,
+      expiresAt: Date.now() + this.relatedCacheTtlMs,
+    });
     return result;
   }
 
