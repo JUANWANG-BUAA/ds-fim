@@ -1,0 +1,28 @@
+{
+  "name": "ds-fim-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "test": "pnpm -r test",
+    "build": "pnpm --filter ds-fim build",
+    "watch": "pnpm --filter ds-fim watch",
+    "typecheck": "pnpm -r typecheck",
+    "package": "pnpm --filter ds-fim package"
+  },
+  "description": "DeepSeek V4 Beta Fill-In-the-Middle for VS Code / Cursor. Tab-only, BYOK.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JUANWANG-BUAA/ds-fim.git"
+  },
+  "keywords": [
+    "fim",
+    "completion",
+    "deepseek",
+    "vscode",
+    "cursor",
+    "inline",
+    "tab"
+  ]
+}

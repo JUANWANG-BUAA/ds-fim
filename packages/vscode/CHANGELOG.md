@@ -1,0 +1,65 @@
+
+## 0.2.0（未发布）
+
+- 新增多供应商：DeepSeek 原生与 OpenAI 兼容 FIM
+- 新增流式 delta 回调与调试输出
+- 新增代码库感知上下文（工作区相关文件）
+- 新增配置预设命令、手动触发、反馈统计命令
+- 新增多候选补全与去重
+- 缓存升级为 LRU，支持容量/TTL 配置
+- API Key 不再自动从环境变量写入 SecretStorage
+- 侧边栏改为增量更新，避免整页重绘
+
+# Changelog
+
+## 0.1.0
+
+- Tab-only DeepSeek V4 Beta FIM (`prompt` + `suffix` on `/beta/completions`)
+- Activity Bar control view, status bar menu, native Settings groups
+- API key in SecretStorage
+- Header + near-cursor context window (drop the middle)
+
+### 0.2.0 追加
+
+- 新增 `.dsfim.json` 项目级配置支持
+- 新增网络重试/指数退避
+- 新增按语言 stop tokens
+- 新增文档文本按 version 缓存
+- 状态栏显示延迟/token/缓存指标
+- 侧边栏增加输出 token、候选数、代码库上下文快捷控制
+- 日志脱敏
+- 重做图标与 Walkthrough 插图
+
+### 流式 ghost text 实验
+
+- 单候选补全现在会先返回首个流式分块，并通过反复触发行内建议逐步更新幽灵文本
+- 受 VS Code Inline Completion API 限制，这是基于“增量返回 + 重新触发”的实现
+
+### 流式 ghost text 调整
+
+- 流式 ghost text 改为实验性设置 `streamingGhost`，默认关闭
+- 默认恢复为一次性完整显示，避免闪烁/不稳定
+
+### 正确性修复批次
+
+- Provider 切换 OpenAI 兼容时自动带默认 Base URL
+- 新增 Test API Key 命令
+- FeedbackTracker.shown 现在会自增
+- 接受判定改为精确匹配，避免普通打字误计
+- 缓存 TTL 支持动态生效
+- 代码库索引改为按语言 glob 搜索
+- 相关文件打分加入 import 与标识符
+- 跳过注释、字符串、JSON/YAML/commit message
+- 过长候选改为截断，不再直接丢弃
+- trimIncompleteTail 不再删除末尾冒号/逗号
+- 统一 extras/codebase 预算
+- 合并 debounce 与 autoRetrigger 双重触发
+- 状态栏显示“为什么没补全”
+- 新增默认快捷键
+- .dsfim.json 解析失败会提示
+
+### 性能收尾
+
+- `.dsfim.json` 配置读取增加短 TTL 缓存，避免每次按键同步读盘
+- API Key 读取增加内存缓存，避免每次请求都访问 SecretStorage
+- 代码库文件内容增加 30 秒缓存，避免每次补全重复读盘

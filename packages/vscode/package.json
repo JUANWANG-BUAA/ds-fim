@@ -1,0 +1,569 @@
+{
+  "name": "ds-fim",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.2.0",
+  "publisher": "ds-fim",
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0B1220",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Machine Learning",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "fim",
+    "completion",
+    "deepseek",
+    "inline",
+    "tab"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "l10n": "./l10n",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "%capability.untrusted%"
+    },
+    "virtualWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "dsFim.showMenu",
+        "title": "%command.showMenu%",
+        "category": "%category%",
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
+      },
+      {
+        "command": "dsFim.openSettings",
+        "title": "%command.openSettings%",
+        "category": "%category%",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "dsFim.openSidebar",
+        "title": "%command.openSidebar%",
+        "category": "%category%",
+        "icon": "$(layout-sidebar-left)"
+      },
+      {
+        "command": "dsFim.selectModel",
+        "title": "%command.selectModel%",
+        "category": "%category%"
+      },
+      {
+        "command": "dsFim.setApiKey",
+        "title": "%command.setApiKey%",
+        "category": "%category%",
+        "icon": "$(key)"
+      },
+      {
+        "command": "dsFim.clearApiKey",
+        "title": "%command.clearApiKey%",
+        "category": "%category%"
+      },
+      {
+        "command": "dsFim.toggle",
+        "title": "%command.toggle%",
+        "category": "%category%"
+      },
+      {
+        "command": "dsFim.showContext",
+        "title": "%command.showContext%",
+        "category": "%category%",
+        "icon": "$(output)"
+      },
+      {
+        "command": "dsFim.triggerCompletion",
+        "title": "%command.triggerCompletion%",
+        "category": "%category%",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "dsFim.cycleCandidate",
+        "title": "%command.cycleCandidate%",
+        "category": "%category%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dsFim.testApiKey",
+        "title": "%command.testApiKey%",
+        "category": "%category%",
+        "icon": "$(check)"
+      },
+      {
+        "command": "dsFim.suggestConfig",
+        "title": "%command.suggestConfig%",
+        "category": "%category%",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "dsFim.showFeedback",
+        "title": "%command.showFeedback%",
+        "category": "%category%",
+        "icon": "$(graph-line)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "dsFim.showMenu"
+        },
+        {
+          "command": "dsFim.openSettings"
+        },
+        {
+          "command": "dsFim.openSidebar"
+        },
+        {
+          "command": "dsFim.selectModel"
+        },
+        {
+          "command": "dsFim.setApiKey"
+        },
+        {
+          "command": "dsFim.clearApiKey"
+        },
+        {
+          "command": "dsFim.toggle"
+        },
+        {
+          "command": "dsFim.showContext"
+        },
+        {
+          "command": "dsFim.triggerCompletion"
+        },
+        {
+          "command": "dsFim.cycleCandidate"
+        },
+        {
+          "command": "dsFim.testApiKey"
+        },
+        {
+          "command": "dsFim.suggestConfig"
+        },
+        {
+          "command": "dsFim.showFeedback"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "dsFim.setApiKey",
+          "when": "view == dsFim.sidebar",
+          "group": "navigation"
+        },
+        {
+          "command": "dsFim.openSettings",
+          "when": "view == dsFim.sidebar",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "dsFim.triggerCompletion",
+        "key": "ctrl+alt+space",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "dsFim.cycleCandidate",
+        "key": "ctrl+alt+.",
+        "when": "editorTextFocus && !editorReadonly"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ds-fim",
+          "title": "%view.container%",
+          "icon": "media/activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "ds-fim": [
+        {
+          "type": "webview",
+          "id": "dsFim.sidebar",
+          "name": "%view.sidebar%",
+          "visibility": "visible"
+        }
+      ]
+    },
+    "configuration": [
+      {
+        "id": "dsFim-general",
+        "title": "%config.group.general%",
+        "order": 1,
+        "properties": {
+          "dsFim.enable": {
+            "type": "boolean",
+            "order": 1,
+            "default": true,
+            "markdownDescription": "%config.enable%"
+          },
+          "dsFim.model": {
+            "type": "string",
+            "order": 2,
+            "enum": [
+              "flash",
+              "pro"
+            ],
+            "enumDescriptions": [
+              "%config.model.flash%",
+              "%config.model.pro%"
+            ],
+            "default": "flash",
+            "markdownDescription": "%config.model%"
+          },
+          "dsFim.provider": {
+            "type": "string",
+            "order": 3,
+            "enum": [
+              "deepseek",
+              "openai-compatible"
+            ],
+            "enumDescriptions": [
+              "%config.provider.deepseek%",
+              "%config.provider.openai%"
+            ],
+            "default": "deepseek",
+            "markdownDescription": "%config.provider%"
+          },
+          "dsFim.customModel": {
+            "type": "string",
+            "order": 4,
+            "default": "deepseek-v4-flash",
+            "markdownDescription": "%config.customModel%"
+          },
+          "dsFim.apiKeyPrefix": {
+            "type": "string",
+            "order": 5,
+            "default": "sk-",
+            "markdownDescription": "%config.apiKeyPrefix%"
+          },
+          "dsFim.debounceMs": {
+            "type": "number",
+            "order": 6,
+            "default": 180,
+            "minimum": 0,
+            "maximum": 2000,
+            "markdownDescription": "%config.debounceMs%"
+          },
+          "dsFim.autoRetrigger": {
+            "type": "boolean",
+            "order": 7,
+            "default": true,
+            "markdownDescription": "%config.autoRetrigger%"
+          }
+        }
+      },
+      {
+        "id": "dsFim-context",
+        "title": "%config.group.context%",
+        "order": 2,
+        "properties": {
+          "dsFim.maxInputChars": {
+            "type": "number",
+            "order": 1,
+            "default": 32000,
+            "minimum": 2000,
+            "maximum": 200000,
+            "markdownDescription": "%config.maxInputChars%"
+          },
+          "dsFim.maxSuffixChars": {
+            "type": "number",
+            "order": 2,
+            "default": 8000,
+            "minimum": 0,
+            "maximum": 50000,
+            "markdownDescription": "%config.maxSuffixChars%"
+          },
+          "dsFim.headerChars": {
+            "type": "number",
+            "order": 3,
+            "default": 4000,
+            "minimum": 0,
+            "maximum": 200000,
+            "markdownDescription": "%config.headerChars%"
+          },
+          "dsFim.includeOpenTabs": {
+            "type": "boolean",
+            "order": 4,
+            "default": true,
+            "markdownDescription": "%config.includeOpenTabs%"
+          },
+          "dsFim.maxExtraFiles": {
+            "type": "number",
+            "order": 5,
+            "default": 2,
+            "minimum": 0,
+            "maximum": 8,
+            "markdownDescription": "%config.maxExtraFiles%"
+          },
+          "dsFim.extrasBudgetChars": {
+            "type": "number",
+            "order": 6,
+            "default": 8000,
+            "minimum": 0,
+            "maximum": 200000,
+            "markdownDescription": "%config.extrasBudgetChars%"
+          },
+          "dsFim.maxExtraFileChars": {
+            "type": "number",
+            "order": 7,
+            "default": 4000,
+            "minimum": 0,
+            "maximum": 20000,
+            "markdownDescription": "%config.maxExtraFileChars%"
+          },
+          "dsFim.minPromptChars": {
+            "type": "number",
+            "order": 8,
+            "default": 8,
+            "minimum": 1,
+            "maximum": 200,
+            "markdownDescription": "%config.minPromptChars%"
+          },
+          "dsFim.includeCodebase": {
+            "type": "boolean",
+            "order": 9,
+            "default": false,
+            "markdownDescription": "%config.includeCodebase%"
+          },
+          "dsFim.maxCodebaseFiles": {
+            "type": "number",
+            "order": 10,
+            "default": 3,
+            "minimum": 0,
+            "maximum": 20,
+            "markdownDescription": "%config.maxCodebaseFiles%"
+          },
+          "dsFim.codebaseBudgetChars": {
+            "type": "number",
+            "order": 11,
+            "default": 12000,
+            "minimum": 0,
+            "maximum": 200000,
+            "markdownDescription": "%config.codebaseBudgetChars%"
+          },
+          "dsFim.enableInMarkup": {
+            "type": "boolean",
+            "order": 12,
+            "default": false,
+            "markdownDescription": "%config.enableInMarkup%"
+          }
+        }
+      },
+      {
+        "id": "dsFim-output",
+        "title": "%config.group.output%",
+        "order": 3,
+        "properties": {
+          "dsFim.maxOutputTokens": {
+            "type": "number",
+            "order": 1,
+            "default": 128,
+            "minimum": 16,
+            "maximum": 4096,
+            "markdownDescription": "%config.maxOutputTokens%"
+          },
+          "dsFim.maxCompletionLines": {
+            "type": "number",
+            "order": 2,
+            "default": 40,
+            "minimum": 1,
+            "maximum": 200,
+            "markdownDescription": "%config.maxCompletionLines%"
+          },
+          "dsFim.temperature": {
+            "type": "number",
+            "order": 2,
+            "default": 0.2,
+            "minimum": 0,
+            "maximum": 2,
+            "markdownDescription": "%config.temperature%"
+          },
+          "dsFim.timeoutMs": {
+            "type": "number",
+            "order": 3,
+            "default": 8000,
+            "minimum": 500,
+            "maximum": 120000,
+            "markdownDescription": "%config.timeoutMs%"
+          },
+          "dsFim.maxRetries": {
+            "type": "number",
+            "order": 4,
+            "default": 1,
+            "minimum": 0,
+            "maximum": 5,
+            "markdownDescription": "%config.maxRetries%"
+          },
+          "dsFim.retryDelayMs": {
+            "type": "number",
+            "order": 5,
+            "default": 500,
+            "minimum": 0,
+            "maximum": 10000,
+            "markdownDescription": "%config.retryDelayMs%"
+          },
+          "dsFim.cacheTtlMs": {
+            "type": "number",
+            "order": 6,
+            "default": 8000,
+            "minimum": 0,
+            "maximum": 60000,
+            "markdownDescription": "%config.cacheTtlMs%"
+          },
+          "dsFim.cacheMaxEntries": {
+            "type": "number",
+            "order": 7,
+            "default": 64,
+            "minimum": 1,
+            "maximum": 512,
+            "markdownDescription": "%config.cacheMaxEntries%"
+          },
+          "dsFim.maxCandidates": {
+            "type": "number",
+            "order": 8,
+            "default": 1,
+            "minimum": 1,
+            "maximum": 5,
+            "markdownDescription": "%config.maxCandidates%"
+          },
+          "dsFim.streamingGhost": {
+            "type": "boolean",
+            "order": 9,
+            "default": false,
+            "markdownDescription": "%config.streamingGhost%"
+          }
+        }
+      },
+      {
+        "id": "dsFim-advanced",
+        "title": "%config.group.advanced%",
+        "order": 4,
+        "properties": {
+          "dsFim.apiBase": {
+            "type": "string",
+            "order": 1,
+            "default": "https://api.deepseek.com/beta",
+            "markdownDescription": "%config.apiBase%"
+          },
+          "dsFim.debugContext": {
+            "type": "boolean",
+            "order": 2,
+            "default": false,
+            "markdownDescription": "%config.debugContext%"
+          },
+          "dsFim.stop": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "order": 3,
+            "default": [
+              "\n\n\n",
+              "<｜fim",
+              "<|endoftext|>",
+              "<|EOT|>",
+              "\n// file:",
+              "\n# file:"
+            ],
+            "markdownDescription": "%config.stop%"
+          },
+          "dsFim.extraHeaders": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "order": 4,
+            "default": {},
+            "markdownDescription": "%config.extraHeaders%"
+          }
+        }
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "dsFim.start",
+        "title": "%walkthrough.title%",
+        "description": "%walkthrough.description%",
+        "icon": "media/icon-dark.svg",
+        "steps": [
+          {
+            "id": "apikey",
+            "title": "%walkthrough.apikey.title%",
+            "description": "%walkthrough.apikey.description%",
+            "media": {
+              "svg": "media/walkthrough-key.svg",
+              "altText": "%walkthrough.apikey.alt%"
+            },
+            "completionEvents": [
+              "onCommand:dsFim.setApiKey"
+            ]
+          },
+          {
+            "id": "try",
+            "title": "%walkthrough.try.title%",
+            "description": "%walkthrough.try.description%",
+            "media": {
+              "svg": "media/walkthrough-fim.svg",
+              "altText": "%walkthrough.try.alt%"
+            }
+          },
+          {
+            "id": "settings",
+            "title": "%walkthrough.settings.title%",
+            "description": "%walkthrough.settings.description%",
+            "media": {
+              "svg": "media/walkthrough-settings.svg",
+              "altText": "%walkthrough.settings.alt%"
+            },
+            "completionEvents": [
+              "onCommand:dsFim.openSettings"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "node esbuild.cjs",
+    "build": "node esbuild.cjs",
+    "watch": "node esbuild.cjs --watch",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "package": "vsce package --no-dependencies --allow-missing-repository",
+    "publish": "vsce publish --no-dependencies --allow-missing-repository",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@ds-fim/core": "workspace:*",
+    "@types/node": "^22.13.10",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JUANWANG-BUAA/ds-fim.git"
+  }
+}

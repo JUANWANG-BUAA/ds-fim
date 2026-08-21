@@ -1,0 +1,17 @@
+src/**
+tsconfig.json
+esbuild.cjs
+**/*.map
+dist/**/*.map
+node_modules/**
+../**
+!media/**
+!l10n/**
+!dist/**
+!package.nls.json
+!package.nls.zh-cn.json
+!README.md
+!LICENSE
+!CHANGELOG.md
+tests/**
+vitest.config.ts

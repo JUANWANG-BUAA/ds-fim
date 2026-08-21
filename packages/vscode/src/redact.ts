@@ -1,0 +1,17 @@
+const SECRET_PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+];
+
+export function redactSecrets(text: string): string {
+  let out = text;
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(pattern, (match) => {
+      if (/^bearer\s/i.test(match)) {
+        return "Bearer ***";
+      }
+      return "sk-***";
+    });
+  }
+  return out;
+}

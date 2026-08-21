@@ -1,0 +1,13 @@
+{
+  "provider": "deepseek",
+  "model": "deepseek-v4-flash",
+  "maxInputChars": 32000,
+  "maxSuffixChars": 8000,
+  "maxOutputTokens": 128,
+  "includeOpenTabs": true,
+  "includeCodebase": true,
+  "maxCodebaseFiles": 5,
+  "codebaseBudgetChars": 16000,
+  "maxCandidates": 1,
+  "temperature": 0.2
+}

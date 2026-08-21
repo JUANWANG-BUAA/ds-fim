@@ -1,0 +1,10 @@
+.env
+.env.local
+node_modules
+experiments/out
+*.vsix
+dist
+packages/*/dist
+.vscode-test
+.pnpm-store
+.DS_Store

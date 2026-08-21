@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" fill="none">
+  <rect width="240" height="160" rx="14" fill="#181818"/>
+  <rect x="24" y="22" width="192" height="116" rx="10" fill="#1E1E1E" stroke="#2B2B2B"/>
+  <text x="40" y="48" font-family="Menlo, monospace" font-size="10" fill="#E6E8EC">DeepSeek FIM Settings</text>
+  <text x="40" y="72" font-family="Menlo, monospace" font-size="8" fill="#9CA3AF">Max output tokens</text>
+  <rect x="40" y="78" width="120" height="8" rx="4" fill="#2A2A2A"/>
+  <rect x="40" y="78" width="72" height="8" rx="4" fill="#34D399"/>
+  <text x="168" y="86" font-family="Menlo, monospace" font-size="8" fill="#D1D5DB">128</text>
+  <text x="40" y="106" font-family="Menlo, monospace" font-size="8" fill="#9CA3AF">Codebase context</text>
+  <rect x="40" y="112" width="20" height="10" rx="5" fill="#34D399"/>
+  <circle cx="55" cy="117" r="4" fill="#0B1220"/>
+  <text x="68" y="120" font-family="Menlo, monospace" font-size="8" fill="#D1D5DB">On</text>
+</svg>

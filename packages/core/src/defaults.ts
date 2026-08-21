@@ -1,0 +1,107 @@
+import type { FimConfig } from "./types.ts";
+
+export const FIM_API_OUTPUT_MAX = 4096;
+export const FIM_API_OUTPUT_MIN = 16;
+export const FIM_INPUT_CHARS_MIN = 2000;
+export const FIM_INPUT_CHARS_MAX = 200_000;
+export const FIM_SUFFIX_CHARS_MAX = 50_000;
+
+export const DEFAULT_STOP = [
+  "\n\n\n",
+  "<｜fim▁",
+  "<|endoftext|>",
+  "<|EOT|>",
+  "\n// file:",
+  "\n# file:",
+] as const;
+
+export const DEFAULT_FIM_CONFIG: FimConfig = {
+  provider: "deepseek",
+  apiBase: "https://api.deepseek.com/beta",
+  model: "deepseek-v4-flash",
+  apiKeyPrefix: "sk-",
+  maxInputChars: 32_000,
+  maxSuffixChars: 8_000,
+  maxOutputTokens: 128,
+  maxCompletionLines: 40,
+  headerChars: 4_000,
+  extrasBudgetChars: 8_000,
+  maxExtraFiles: 2,
+  maxExtraFileChars: 4_000,
+  minPromptChars: 8,
+  temperature: 0.2,
+  debounceMs: 180,
+  timeoutMs: 8_000,
+  maxRetries: 1,
+  retryDelayMs: 500,
+  cacheTtlMs: 8_000,
+  cacheMaxEntries: 64,
+  maxCandidates: 1,
+  streamingGhost: false,
+  includeCodebase: false,
+  maxCodebaseFiles: 3,
+  codebaseBudgetChars: 12_000,
+  stop: [...DEFAULT_STOP],
+  includeOpenTabs: true,
+  enableInMarkup: false,
+  extraHeaders: {},
+};
+
+const MARKUP_LANGUAGE_IDS = new Set(["markdown", "plaintext", "bibtex"]);
+
+export function isMarkupLanguage(languageId: string): boolean {
+  return MARKUP_LANGUAGE_IDS.has(languageId);
+}
+
+export function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+export function isProviderId(value: string): value is FimConfig["provider"] {
+  return value === "deepseek" || value === "openai-compatible";
+}
+
+export function clampConfig(partial: Partial<FimConfig> = {}): FimConfig {
+  const merged: FimConfig = { ...DEFAULT_FIM_CONFIG, extraHeaders: { ...DEFAULT_FIM_CONFIG.extraHeaders } };
+  (Object.keys(partial) as (keyof FimConfig)[]).forEach((key) => {
+    const value = partial[key];
+    if (value !== undefined) {
+      if (key === "extraHeaders" && value && typeof value === "object") {
+        Object.assign(merged, { extraHeaders: { ...(value as Record<string, string>) } });
+      } else {
+        Object.assign(merged, { [key]: value });
+      }
+    }
+  });
+  if (!isProviderId(merged.provider)) {
+    merged.provider = "deepseek";
+  }
+  if (!merged.apiKeyPrefix) {
+    merged.apiKeyPrefix = "sk-";
+  }
+  merged.maxInputChars = clamp(merged.maxInputChars, FIM_INPUT_CHARS_MIN, FIM_INPUT_CHARS_MAX);
+  merged.maxSuffixChars = clamp(merged.maxSuffixChars, 0, FIM_SUFFIX_CHARS_MAX);
+  merged.maxOutputTokens = clamp(merged.maxOutputTokens, FIM_API_OUTPUT_MIN, FIM_API_OUTPUT_MAX);
+  merged.maxCompletionLines = clamp(merged.maxCompletionLines, 1, 200);
+  merged.headerChars = clamp(merged.headerChars, 0, merged.maxInputChars);
+  merged.extrasBudgetChars = clamp(merged.extrasBudgetChars, 0, merged.maxInputChars);
+  merged.maxExtraFiles = clamp(merged.maxExtraFiles, 0, 8);
+  merged.maxExtraFileChars = clamp(merged.maxExtraFileChars, 0, 20_000);
+  merged.minPromptChars = clamp(merged.minPromptChars, 1, 200);
+  merged.temperature = Math.min(2, Math.max(0, merged.temperature));
+  merged.debounceMs = clamp(merged.debounceMs, 0, 2_000);
+  merged.timeoutMs = clamp(merged.timeoutMs, 500, 120_000);
+  merged.maxRetries = clamp(merged.maxRetries, 0, 5);
+  merged.retryDelayMs = clamp(merged.retryDelayMs, 0, 10_000);
+  merged.cacheTtlMs = clamp(merged.cacheTtlMs, 0, 60_000);
+  merged.cacheMaxEntries = clamp(merged.cacheMaxEntries, 1, 512);
+  merged.maxCandidates = clamp(merged.maxCandidates, 1, 5);
+  merged.maxCodebaseFiles = clamp(merged.maxCodebaseFiles, 0, 20);
+  merged.codebaseBudgetChars = clamp(merged.codebaseBudgetChars, 0, 200_000);
+  merged.apiBase = merged.apiBase.replace(/\/+$/, "");
+  merged.stop = merged.stop.filter((item) => item.length > 0).slice(0, 16);
+  return merged;
+}

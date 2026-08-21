@@ -1,0 +1,130 @@
+# ds-fim
+
+> DeepSeek V4 Beta Fill-In-the-Middle · VS Code / Cursor 扩展 · 仅 Tab 幽灵文本
+
+**ds-fim** 是一个轻量的 FIM 行内补全扩展：自带 API Key，不做聊天、不做 Agent、不做 RAG。核心管线清晰，面向“停一下出灰字、Tab 接受”的纯补全体验。
+
+## 特性
+
+- 🧠 纯 FIM：`prompt + suffix` 填充中间缺失代码
+- 🔑 BYOK：密钥存入 VS Code SecretStorage（系统钥匙串）
+- 🧩 多供应商：DeepSeek 原生 / OpenAI 兼容（本地、自托管）
+- 📁 代码库感知：自动纳入工作区相关文件
+- ⚡ 缓存与性能：LRU 缓存、TTL 动态、文档/配置/文件内容缓存
+- 📊 反馈统计：展示/接受/拒绝/接受率
+- 🎛 配置预设：快速 / 平衡 / 质量 / 代码库感知
+- 🖥 控制面板：状态栏 + 侧边栏，支持常用参数快捷调整
+- 🌍 中英文 l10n
+
+## 仓库结构
+
+```text
+packages/
+  core/       核心引擎：窗口、跳过、缓存、客户端、后处理
+  vscode/     VS Code 扩展：Provider、侧边栏、状态栏、密钥
+docs/         文档
+experiments/  性能/API 探测脚本
+```
+
+## 快速开始
+
+### 1. 安装依赖
+
+```bash
+pnpm install
+```
+
+### 2. 配置密钥
+
+复制环境变量模板：
+
+```bash
+cp .env.example .env
+```
+
+编辑 `.env`：
+
+```env
+DEEPSEEK_API_KEY=sk-your-key
+```
+
+或者在 VS Code 中执行：
+
+```text
+DeepSeek FIM: Set API Key
+```
+
+### 3. 开发调试
+
+```bash
+pnpm build
+```
+
+在 VS Code 中按 `F5`，选择 **Run DeepSeek FIM**。
+
+### 4. 测试
+
+```bash
+pnpm test
+```
+
+### 5. 打包
+
+```bash
+pnpm --filter ds-fim package
+```
+
+生成：
+
+```text
+packages/vscode/ds-fim-0.2.0.vsix
+```
+
+## 项目级配置
+
+在工作区根目录放置 `.dsfim.json` 可覆盖全局设置：
+
+```json
+{
+  "provider": "deepseek",
+  "model": "deepseek-v4-flash",
+  "includeCodebase": true,
+  "maxCodebaseFiles": 5,
+  "maxOutputTokens": 256
+}
+```
+
+优先级：
+
+```text
+VS Code 设置 < .dsfim.json
+```
+
+## 常用命令
+
+| 命令 | 说明 |
+|---|---|
+| `DeepSeek FIM: Test API Key` | 测试当前 Provider 的密钥和 Base URL |
+| `DeepSeek FIM: Trigger Completion` | 手动触发补全 |
+| `DeepSeek FIM: Cycle Candidate` | 切换候选 |
+| `DeepSeek FIM: Suggest Config` | 配置预设 |
+| `DeepSeek FIM: Show Feedback Stats` | 查看反馈统计 |
+| `DeepSeek FIM: Show Last Context` | 查看上次上下文 |
+
+## 快捷键
+
+| 快捷键 | 功能 |
+|---|---|
+| `Ctrl+Alt+Space` | 手动触发补全 |
+| `Ctrl+Alt+.` | 切换候选 |
+
+## 更多文档
+
+- [架构说明](docs/ARCHITECTURE.md)
+- [测试指南](docs/TESTING.md)
+- [贡献指南](CONTRIBUTING.md)
+- [安全说明](SECURITY.md)
+
+## License
+
+MIT
