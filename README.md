@@ -128,3 +128,14 @@ VS Code 设置 < .dsfim.json
 ## License
 
 MIT
+
+## 上下文模式
+
+`contextMode` 控制“速度 vs 质量”：
+
+| 模式 | 说明 |
+|---|---|
+| `fast` | 最小上下文，响应最快 |
+| `balanced` | 当前文件 + 打开标签页 |
+| `rich` | 包含代码库相关文件 |
+| `custom` | 完全使用单独设置 |

@@ -44,6 +44,7 @@ describe("settings contract", () => {
     expect(props["dsFim.cacheMaxEntries"]?.default).toBe(DEFAULT_FIM_CONFIG.cacheMaxEntries);
     expect(props["dsFim.maxCandidates"]?.default).toBe(DEFAULT_FIM_CONFIG.maxCandidates);
     expect(props["dsFim.streamingGhost"]?.default).toBe(DEFAULT_FIM_CONFIG.streamingGhost);
+    expect(props["dsFim.contextMode"]?.default).toBe(DEFAULT_FIM_CONFIG.contextMode);
     expect(props["dsFim.maxCompletionLines"]?.default).toBe(DEFAULT_FIM_CONFIG.maxCompletionLines);
     expect(props["dsFim.maxRetries"]?.default).toBe(DEFAULT_FIM_CONFIG.maxRetries);
     expect(props["dsFim.retryDelayMs"]?.default).toBe(DEFAULT_FIM_CONFIG.retryDelayMs);

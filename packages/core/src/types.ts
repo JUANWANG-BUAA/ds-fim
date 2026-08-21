@@ -1,6 +1,9 @@
 export const FIM_PROVIDERS = ["deepseek", "openai-compatible"] as const;
 export type FimProviderId = (typeof FIM_PROVIDERS)[number];
 
+export const FIM_CONTEXT_MODES = ["fast", "balanced", "rich", "custom"] as const;
+export type FimContextMode = (typeof FIM_CONTEXT_MODES)[number];
+
 export const FIM_MODELS = ["deepseek-v4-flash", "deepseek-v4-pro"] as const;
 export type FimModelId = string;
 
@@ -78,6 +81,7 @@ export type CompleteResult = CompleteOk | CompleteFail;
 
 export type FimConfig = {
   provider: FimProviderId;
+  contextMode: FimContextMode;
   apiBase: string;
   model: string;
   apiKeyPrefix: string;

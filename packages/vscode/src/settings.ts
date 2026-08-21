@@ -1,10 +1,12 @@
 import {
   clampConfig,
+  CONTEXT_MODE_PRESETS,
   DEFAULT_FIM_CONFIG,
   defaultApiBaseForProvider,
   FIM_MODEL_ALIASES,
   isProviderId,
   type FimConfig,
+  type FimContextMode,
   type FimModelAlias,
   type FimProviderId,
 } from "@ds-fim/core";
@@ -24,6 +26,13 @@ export function readModelAlias(): FimModelAlias {
 export function readProvider(): FimProviderId {
   const provider = vscode.workspace.getConfiguration("dsFim").get<string>("provider", DEFAULT_FIM_CONFIG.provider);
   return isProviderId(provider) ? provider : "deepseek";
+}
+
+export function readContextMode(): FimContextMode {
+  const mode = vscode.workspace.getConfiguration("dsFim").get<string>("contextMode", DEFAULT_FIM_CONFIG.contextMode);
+  return (["fast", "balanced", "rich", "custom"] as const).includes(mode as FimContextMode)
+    ? (mode as FimContextMode)
+    : "balanced";
 }
 
 export function readCustomModel(): string {
@@ -107,14 +116,21 @@ export function readFimConfig(): FimConfig {
     extraHeaders: readExtraHeaders(),
   });
   const project = loadProjectConfig();
-  if (Object.keys(project).length === 0) {
-    return userConfig;
-  }
-  return clampConfig({
+  const mode = readContextMode();
+  const merged: FimConfig = clampConfig({
     ...userConfig,
     ...project,
+    contextMode: mode,
     extraHeaders: { ...userConfig.extraHeaders, ...(project.extraHeaders ?? {}) },
   });
+  if (mode !== "custom") {
+    return clampConfig({
+      ...merged,
+      ...CONTEXT_MODE_PRESETS[mode],
+      contextMode: mode,
+    });
+  }
+  return merged;
 }
 
 export function isEnabled(): boolean {

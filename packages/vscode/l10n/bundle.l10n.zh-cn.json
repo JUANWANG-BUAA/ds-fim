@@ -26,6 +26,7 @@
   "$(trash) Clear API Key": "$(trash) 清除 API 密钥",
   "Enable completions": "启用补全",
   "Model": "模型",
+  "Context mode": "上下文模式",
   "Output tokens": "输出 Token",
   "Candidates": "候选数",
   "Input chars": "输入字符数",

@@ -1,4 +1,4 @@
-import type { FimConfig } from "./types.ts";
+import type { FimConfig, FimContextMode } from "./types.ts";
 
 export const FIM_API_OUTPUT_MAX = 4096;
 export const FIM_API_OUTPUT_MIN = 16;
@@ -17,6 +17,7 @@ export const DEFAULT_STOP = [
 
 export const DEFAULT_FIM_CONFIG: FimConfig = {
   provider: "deepseek",
+  contextMode: "balanced",
   apiBase: "https://api.deepseek.com/beta",
   model: "deepseek-v4-flash",
   apiKeyPrefix: "sk-",
@@ -45,6 +46,42 @@ export const DEFAULT_FIM_CONFIG: FimConfig = {
   includeOpenTabs: true,
   enableInMarkup: false,
   extraHeaders: {},
+};
+
+export const CONTEXT_MODE_PRESETS: Record<Exclude<FimContextMode, "custom">, Partial<FimConfig>> = {
+  fast: {
+    maxInputChars: 8_000,
+    maxSuffixChars: 2_000,
+    headerChars: 1_000,
+    extrasBudgetChars: 1_000,
+    codebaseBudgetChars: 0,
+    maxExtraFiles: 0,
+    maxCodebaseFiles: 0,
+    includeOpenTabs: false,
+    includeCodebase: false,
+  },
+  balanced: {
+    maxInputChars: 32_000,
+    maxSuffixChars: 8_000,
+    headerChars: 4_000,
+    extrasBudgetChars: 8_000,
+    codebaseBudgetChars: 0,
+    maxExtraFiles: 2,
+    maxCodebaseFiles: 0,
+    includeOpenTabs: true,
+    includeCodebase: false,
+  },
+  rich: {
+    maxInputChars: 64_000,
+    maxSuffixChars: 12_000,
+    headerChars: 8_000,
+    extrasBudgetChars: 12_000,
+    codebaseBudgetChars: 16_000,
+    maxExtraFiles: 4,
+    maxCodebaseFiles: 5,
+    includeOpenTabs: true,
+    includeCodebase: true,
+  },
 };
 
 const MARKUP_LANGUAGE_IDS = new Set(["markdown", "plaintext", "bibtex"]);
@@ -78,6 +115,9 @@ export function clampConfig(partial: Partial<FimConfig> = {}): FimConfig {
   });
   if (!isProviderId(merged.provider)) {
     merged.provider = "deepseek";
+  }
+  if (!["fast", "balanced", "rich", "custom"].includes(merged.contextMode)) {
+    merged.contextMode = "balanced";
   }
   if (!merged.apiKeyPrefix) {
     merged.apiKeyPrefix = "sk-";

@@ -1,4 +1,4 @@
-import type { FimModelAlias, FimProviderId } from "@ds-fim/core";
+import type { FimContextMode, FimModelAlias, FimProviderId } from "@ds-fim/core";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { FeedbackStats, FeedbackTracker } from "./feedback.ts";
@@ -31,6 +31,7 @@ export type SidebarSnapshot = {
   includeOpenTabs: boolean;
   enableInMarkup: boolean;
   streamingGhost: boolean;
+  contextMode: FimContextMode;
 };
 
 export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
@@ -104,6 +105,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
       includeOpenTabs: config.includeOpenTabs,
       enableInMarkup: config.enableInMarkup,
       streamingGhost: config.streamingGhost,
+      contextMode: config.contextMode,
     };
   }
 
@@ -180,6 +182,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     includeCodebase: vscode.l10n.t("Include codebase context"),
     enableInMarkup: vscode.l10n.t("Enable in markup"),
     streamingGhost: vscode.l10n.t("Streaming ghost (experimental)"),
+    contextMode: vscode.l10n.t("Context mode"),
     settingsTitle: vscode.l10n.t("Settings"),
     flash: "Flash",
     pro: "Pro",
@@ -366,6 +369,15 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
   <section class="card">
     <div class="card-title">${escapeHtml(s.settingsTitle)}</div>
     <div class="field">
+      <label>${escapeHtml(s.contextMode)}</label>
+      <select id="contextMode">
+        <option value="fast">Fast</option>
+        <option value="balanced">Balanced</option>
+        <option value="rich">Rich</option>
+        <option value="custom">Custom</option>
+      </select>
+    </div>
+    <div class="field">
       <label>${escapeHtml(s.output)}</label>
       <select id="output">
         <option value="64">64</option>
@@ -470,6 +482,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       const fbTotal = state.feedback.accepted + state.feedback.rejected;
       const fbRate = fbTotal > 0 ? Math.round((state.feedback.accepted / fbTotal) * 100) : 0;
       document.getElementById("feedbackStats").textContent = "shown " + state.feedback.shown + " · accepted " + state.feedback.accepted + " · rejected " + state.feedback.rejected + " · rate " + fbRate + "%";
+      document.getElementById("contextMode").value = state.contextMode;
       document.getElementById("output").value = String(state.maxOutputTokens);
       document.getElementById("candidates").value = String(state.maxCandidates);
       document.getElementById("maxInput").value = String(state.maxInputChars);
@@ -507,6 +520,9 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     });
     document.getElementById("pro").addEventListener("click", () => {
       vscode.postMessage({ type: "setModel", alias: "pro" });
+    });
+    document.getElementById("contextMode").addEventListener("change", (event) => {
+      vscode.postMessage({ type: "setSetting", key: "contextMode", value: event.target.value });
     });
     document.getElementById("output").addEventListener("change", (event) => {
       vscode.postMessage({ type: "setOutput", value: Number(event.target.value) });

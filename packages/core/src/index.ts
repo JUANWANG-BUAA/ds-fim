@@ -6,6 +6,7 @@ export { complete, FimEngine } from "./complete.ts";
 export {
   clamp,
   clampConfig,
+  CONTEXT_MODE_PRESETS,
   DEFAULT_FIM_CONFIG,
   DEFAULT_STOP,
   FIM_API_OUTPUT_MAX,
@@ -21,7 +22,7 @@ export { postprocess } from "./postprocess/index.ts";
 export { CompletionCache, cacheKey, type CacheStats } from "./schedule/cache.ts";
 export { wait } from "./schedule/once.ts";
 export { shouldSkip } from "./skip.ts";
-export { FIM_MODEL_ALIASES, FIM_MODELS, FIM_PROVIDERS } from "./types.ts";
+export { FIM_CONTEXT_MODES, FIM_MODEL_ALIASES, FIM_MODELS, FIM_PROVIDERS } from "./types.ts";
 export type {
   CompleteFail,
   CompleteFailReason,
@@ -35,6 +36,7 @@ export type {
   FimClientRequest,
   FimClientResponse,
   FimConfig,
+  FimContextMode,
   FimModelAlias,
   FimModelId,
   FimProviderId,
