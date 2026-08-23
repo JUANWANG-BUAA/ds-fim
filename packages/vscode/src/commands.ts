@@ -168,13 +168,20 @@ export function registerCommands(
       const rate = Math.round(feedback.acceptanceRate() * 100);
       void vscode.window.showInformationMessage(
         vscode.l10n.t(
-          "DeepSeek FIM feedback: {0} shown, {1} accepted, {2} rejected, acceptance {3}%.",
+          "DeepSeek FIM feedback: {0} shown, {1} accepted, {2} partial, {3} rejected, acceptance {4}%.",
           stats.shown,
           stats.accepted,
+          stats.partialAccepted,
           stats.rejected,
           rate,
         ),
       );
     }),
+    vscode.commands.registerCommand(COMMAND.suggestNextEdit, () =>
+      vscode.commands.executeCommand("editor.action.quickFix"),
+    ),
+    vscode.commands.registerCommand(COMMAND.suggestTestFile, () =>
+      vscode.commands.executeCommand("editor.action.sourceAction"),
+    ),
   );
 }

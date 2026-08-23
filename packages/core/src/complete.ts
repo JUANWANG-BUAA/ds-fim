@@ -37,7 +37,13 @@ export class FimEngine {
 
     this.cache.setTtl(config.cacheTtlMs);
     this.cache.setMaxEntries(config.cacheMaxEntries);
-    const key = cacheKey(config.model, parts.prompt, parts.suffix, config.temperature);
+    const key = cacheKey(
+      config.model,
+      parts.prompt,
+      parts.suffix,
+      config.temperature,
+      `${config.provider}\0${config.apiBase}\0${config.maxOutputTokens}\0${config.stop.join("\0")}`,
+    );
     const cached = config.cacheTtlMs > 0 ? this.cache.get(key) : undefined;
     if (cached) {
       return {
@@ -137,13 +143,12 @@ export class FimEngine {
   async completeMany(request: CompleteRequest, count = request.config.maxCandidates || 1): Promise<CompleteOk[]> {
     const config = clampConfig(request.config);
     const capped = Math.max(1, Math.min(5, Math.trunc(count)));
-    const temperatures = [config.temperature];
-    if (capped > 1) {
-      temperatures.push(Math.min(1, config.temperature + 0.2));
-      if (capped > 2) {
-        temperatures.push(Math.max(0, config.temperature - 0.15));
-      }
-    }
+    const temperatures = Array.from({ length: capped }, (_, index) => {
+      if (index === 0) return config.temperature;
+      const direction = index % 2 === 1 ? 1 : -1;
+      const distance = Math.ceil(index / 2) * 0.15;
+      return Math.min(1, Math.max(0, config.temperature + direction * distance));
+    });
     const variants = await Promise.all(
       temperatures.slice(0, capped).map(async (temperature) => {
         const result = await this.complete({

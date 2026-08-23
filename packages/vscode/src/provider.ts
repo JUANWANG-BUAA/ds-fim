@@ -8,7 +8,7 @@ import type { ApiKeyStore } from "./secrets.ts";
 import type { FimStatusBar } from "./statusBar.ts";
 import type { TabLru } from "./tab-lru.ts";
 import type { UiHub } from "./ui-hub.ts";
-import { collectInput } from "./workspace.ts";
+import { collectInput, isSensitivePath } from "./workspace.ts";
 
 type StreamSession = {
   uri: string;
@@ -52,6 +52,14 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     this.lastProviderCallAt = Date.now();
     if (!isEnabled()) {
       this.status.set("disabled");
+      return null;
+    }
+    if (!vscode.workspace.isTrusted) {
+      this.status.set("disabled", vscode.l10n.t("Trust this workspace to enable code completions"));
+      return null;
+    }
+    if (isSensitivePath(document.fileName) || document.languageId === "dotenv") {
+      this.status.set("disabled", vscode.l10n.t("Completions are disabled for sensitive files"));
       return null;
     }
     if (vscode.window.activeTextEditor?.selections && vscode.window.activeTextEditor.selections.length > 1) {

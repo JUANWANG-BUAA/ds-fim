@@ -11,6 +11,7 @@ import { DsFimSidebarProvider, SIDEBAR_VIEW_ID } from "./sidebar.ts";
 import { FimStatusBar, syncStatus } from "./statusBar.ts";
 import { TabLru } from "./tab-lru.ts";
 import { UiHub } from "./ui-hub.ts";
+import { NextEditCodeActionProvider } from "./next-edit.ts";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel("DeepSeek FIM");
@@ -29,10 +30,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   codebaseWatcher.onDidDelete(invalidateCodebase);
   const feedback = new FeedbackTracker(context.globalState);
   const provider = new DsFimCompletionProvider(engine, keys, status, tabs, output, hub, codebase, feedback);
+  const nextEditProvider = new NextEditCodeActionProvider();
   const sidebar = new DsFimSidebarProvider(keys, status, provider, feedback);
 
   if (vscode.window.activeTextEditor) {
     tabs.touch(vscode.window.activeTextEditor.document.uri.toString());
+    codebase.touch(vscode.window.activeTextEditor.document.uri);
   }
 
   await syncStatus(status, Boolean(await keys.get()));
@@ -54,9 +57,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (editor) {
         tabs.touch(editor.document.uri.toString());
+        codebase.touch(editor.document.uri);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((event) => {
+      codebase.touch(event.document.uri);
       if (event.document.uri.toString() !== vscode.window.activeTextEditor?.document.uri.toString()) {
         return;
       }
@@ -91,6 +96,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       hub.ping();
     }),
     vscode.languages.registerInlineCompletionItemProvider({ pattern: "**" }, provider),
+    vscode.languages.registerCodeActionsProvider(
+      { scheme: "file" },
+      nextEditProvider,
+      NextEditCodeActionProvider.metadata,
+    ),
   );
 }
 

@@ -1,5 +1,6 @@
 import type { ExtraFile, FimConfig } from "@ds-fim/core";
 import * as vscode from "vscode";
+import { redactContextSecrets } from "./redact.ts";
 
 type IndexedFile = {
   uri: vscode.Uri;
@@ -7,6 +8,11 @@ type IndexedFile = {
   dir: string;
   basename: string;
   ext: string;
+};
+
+type ImportReference = {
+  raw: string;
+  basename: string;
 };
 
 const CODE_GLOBS = [
@@ -36,6 +42,15 @@ const CODE_GLOBS = [
 const MAX_INDEX_FILES = 500;
 const MAX_FILE_CHARS = 200_000;
 const INDEX_TTL_MS = 5 * 60 * 1000;
+const SENSITIVE_BASENAMES = new Set([
+  ".env",
+  ".env.local",
+  ".env.production",
+  "credentials.json",
+  "secrets.json",
+  "id_rsa",
+  "id_ed25519",
+]);
 
 function relativePath(uri: vscode.Uri): string {
   const folder = vscode.workspace.getWorkspaceFolder(uri);
@@ -55,7 +70,7 @@ function extOf(name: string): string {
   return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
 }
 
-function extractImports(text: string): string[] {
+function extractImports(text: string): ImportReference[] {
   const out = new Set<string>();
   const patterns = [
     /from\s+["']([^"']+)["']/g,
@@ -70,7 +85,10 @@ function extractImports(text: string): string[] {
       }
     }
   }
-  return [...out];
+  return [...out].map((raw) => ({
+    raw,
+    basename: raw.split("/").pop()?.replace(/\.[^.]*$/, "") ?? raw,
+  }));
 }
 
 function extractIdentifiers(text: string): string[] {
@@ -92,6 +110,13 @@ export class CodebaseContext {
   private readonly fileCacheTtlMs = 30_000;
   private readonly relatedCache = new Map<string, { key: string; files: ExtraFile[]; expiresAt: number }>();
   private readonly relatedCacheTtlMs = 3_000;
+  private readonly activity = new Map<string, number>();
+
+  touch(uri: vscode.Uri | string, at = Date.now()): void {
+    const key = typeof uri === "string" ? uri : uri.toString();
+    this.activity.set(key, at);
+    this.relatedCache.clear();
+  }
 
   invalidate(): void {
     this.files = undefined;
@@ -99,11 +124,17 @@ export class CodebaseContext {
     this.relatedCache.clear();
   }
 
-  async relatedFiles(currentUri: vscode.Uri, currentText: string, config: FimConfig): Promise<ExtraFile[]> {
+  async relatedFiles(
+    currentUri: vscode.Uri,
+    currentText: string,
+    config: FimConfig,
+    referenceUris: readonly vscode.Uri[] = [],
+  ): Promise<ExtraFile[]> {
     if (config.maxCodebaseFiles <= 0 || config.codebaseBudgetChars <= 0) {
       return [];
     }
-    const cacheKey = `${currentUri.toString()}\0${currentText.length}\0${currentText.slice(-200)}`;
+    const referenceKey = referenceUris.map((uri) => uri.toString()).sort().join(",");
+    const cacheKey = `${currentUri.toString()}\0${currentText.length}\0${currentText.slice(-200)}\0${referenceKey}`;
     const cached = this.relatedCache.get(currentUri.toString());
     if (cached && cached.key === cacheKey && cached.expiresAt > Date.now()) {
       return cached.files;
@@ -120,11 +151,15 @@ export class CodebaseContext {
     const currentExt = extOf(currentRelative.split("/").pop() ?? "");
     const imports = extractImports(currentText);
     const identifiers = extractIdentifiers(currentText.slice(-4_000));
+    const referenceKeys = new Set(referenceUris.map((uri) => uri.toString()));
 
     const scored = this.files
       .filter((item) => item.uri.toString() !== currentUri.toString())
+      .filter((item) => !isSensitivePath(item.relative))
       .map((item) => {
         let score = 0;
+        if (referenceKeys.has(item.uri.toString())) score += 140;
+        if (this.recentScore(item.uri.toString()) > 0) score += this.recentScore(item.uri.toString());
         if (item.dir === currentDir) score += 50;
         const base = basenameNoExt(item.basename);
         if (base === currentBase) score += 30;
@@ -132,11 +167,11 @@ export class CodebaseContext {
         if (item.relative.includes(currentBase) || currentBase.includes(item.basename)) score += 5;
         const sameWorkspace = item.relative.startsWith(currentRelative.split("/")[0] ?? "");
         if (sameWorkspace && item.dir === currentDir) score += 5;
-        if (imports.some((imp) => item.basename.includes(imp) || item.relative.includes(imp))) score += 40;
+        if (imports.some((imp) => matchesImport(item, currentDir, imp))) score += 90;
         if (identifiers.some((id) => item.basename.includes(id) || item.relative.includes(id))) score += 6;
         return { item, score };
       })
-      .sort((a, b) => b.score - a.score)
+        .sort((a, b) => b.score - a.score || a.item.relative.localeCompare(b.item.relative))
       .slice(0, config.maxCodebaseFiles * 3);
 
     const result: ExtraFile[] = [];
@@ -160,17 +195,23 @@ export class CodebaseContext {
     return result;
   }
 
+  private recentScore(uri: string): number {
+    const touchedAt = this.activity.get(uri);
+    if (!touchedAt) return 0;
+    const age = Math.max(0, Date.now() - touchedAt);
+    return Math.max(0, Math.round(35 * (1 - age / (15 * 60 * 1000))));
+  }
+
   private async ensureIndex(): Promise<void> {
     if (this.files && Date.now() - this.indexedAt < INDEX_TTL_MS) {
       return;
     }
-    const perGlob = Math.max(1, Math.ceil(MAX_INDEX_FILES / CODE_GLOBS.length));
-    const grouped = await Promise.all(
-      CODE_GLOBS.map((glob) =>
-        vscode.workspace.findFiles(glob, "**/{node_modules,.git,dist,build,out,coverage,.next,.nuxt}/**", perGlob),
-      ),
+    const glob = `**/*.{${CODE_GLOBS.map((item) => item.slice(5)).join(",")}}`;
+    const found = await vscode.workspace.findFiles(
+      glob,
+      "**/{node_modules,.git,dist,build,out,coverage,.next,.nuxt}/**",
+      MAX_INDEX_FILES,
     );
-    const found = grouped.flat();
     this.files = found
       .filter((uri) => uri.scheme === "file")
       .map((uri) => {
@@ -197,16 +238,51 @@ export class CodebaseContext {
           this.fileCache.set(key, { text, expiresAt: Date.now() + this.fileCacheTtlMs });
         }
       }
-      if (!text || text.length > MAX_FILE_CHARS) {
+      if (!text || text.length > MAX_FILE_CHARS || isSensitivePath(item.relative)) {
         return undefined;
       }
-      const limited = text.slice(0, Math.min(budget, text.length));
+      const limited = redactContextSecrets(text.slice(0, Math.min(budget, text.length)));
       const languageId = languageIdFromPath(item.relative);
       return { filepath: item.relative, languageId, text: limited };
     } catch {
       return undefined;
     }
   }
+}
+
+function matchesImport(item: IndexedFile, currentDir: string, reference: ImportReference): boolean {
+  const raw = reference.raw;
+  if (raw.startsWith(".")) {
+    const base = normalizePath(`${currentDir}/${raw}`);
+    const candidates = new Set([
+      base,
+      `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`,
+      `${base}.mjs`, `${base}.cjs`, `${base}/index.ts`, `${base}/index.tsx`,
+      `${base}/index.js`, `${base}/index.jsx`,
+    ]);
+    return candidates.has(normalizePath(item.relative));
+  }
+  return item.basename.includes(reference.basename) || item.relative.includes(raw);
+}
+
+function normalizePath(value: string): string {
+  const parts: string[] = [];
+  for (const part of value.replaceAll("\\", "/").split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  return parts.join("/");
+}
+
+function isSensitivePath(path: string): boolean {
+  const normalized = path.replaceAll("\\", "/").toLowerCase();
+  const basename = normalized.split("/").pop() ?? normalized;
+  return SENSITIVE_BASENAMES.has(basename) ||
+    basename.startsWith(".env.") ||
+    basename.endsWith(".pem") ||
+    basename.endsWith(".key") ||
+    basename.endsWith(".p12");
 }
 
 function languageIdFromPath(path: string): string {

@@ -119,8 +119,13 @@ export function clampConfig(partial: Partial<FimConfig> = {}): FimConfig {
   if (!["fast", "balanced", "rich", "custom"].includes(merged.contextMode)) {
     merged.contextMode = "balanced";
   }
-  if (!merged.apiKeyPrefix) {
+  if (typeof merged.apiKeyPrefix !== "string" || !merged.apiKeyPrefix) {
     merged.apiKeyPrefix = "sk-";
+  }
+  if (typeof merged.model !== "string" || !merged.model.trim()) {
+    merged.model = DEFAULT_FIM_CONFIG.model;
+  } else {
+    merged.model = merged.model.trim().slice(0, 200);
   }
   merged.maxInputChars = clamp(merged.maxInputChars, FIM_INPUT_CHARS_MIN, FIM_INPUT_CHARS_MAX);
   merged.maxSuffixChars = clamp(merged.maxSuffixChars, 0, FIM_SUFFIX_CHARS_MAX);
@@ -131,7 +136,9 @@ export function clampConfig(partial: Partial<FimConfig> = {}): FimConfig {
   merged.maxExtraFiles = clamp(merged.maxExtraFiles, 0, 8);
   merged.maxExtraFileChars = clamp(merged.maxExtraFileChars, 0, 20_000);
   merged.minPromptChars = clamp(merged.minPromptChars, 1, 200);
-  merged.temperature = Math.min(2, Math.max(0, merged.temperature));
+  merged.temperature = Number.isFinite(merged.temperature)
+    ? Math.min(2, Math.max(0, merged.temperature))
+    : DEFAULT_FIM_CONFIG.temperature;
   merged.debounceMs = clamp(merged.debounceMs, 0, 2_000);
   merged.timeoutMs = clamp(merged.timeoutMs, 500, 120_000);
   merged.maxRetries = clamp(merged.maxRetries, 0, 5);
@@ -141,7 +148,23 @@ export function clampConfig(partial: Partial<FimConfig> = {}): FimConfig {
   merged.maxCandidates = clamp(merged.maxCandidates, 1, 5);
   merged.maxCodebaseFiles = clamp(merged.maxCodebaseFiles, 0, 20);
   merged.codebaseBudgetChars = clamp(merged.codebaseBudgetChars, 0, 200_000);
-  merged.apiBase = merged.apiBase.replace(/\/+$/, "");
-  merged.stop = merged.stop.filter((item) => item.length > 0).slice(0, 16);
+  merged.apiBase = typeof merged.apiBase === "string" && merged.apiBase.trim().length > 0
+    ? merged.apiBase.trim().replace(/\/+$/, "")
+    : DEFAULT_FIM_CONFIG.apiBase;
+  merged.stop = Array.isArray(merged.stop)
+    ? merged.stop.filter((item): item is string => typeof item === "string" && item.length > 0).slice(0, 16)
+    : [...DEFAULT_STOP];
+  const safeHeaders: Record<string, string> = {};
+  if (merged.extraHeaders && typeof merged.extraHeaders === "object") {
+    for (const [key, value] of Object.entries(merged.extraHeaders)) {
+      if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(key) || /^(authorization|content-type|content-length|host)$/iu.test(key)) {
+        continue;
+      }
+      if (typeof value === "string" && value.length <= 1024) {
+        safeHeaders[key] = value;
+      }
+    }
+  }
+  merged.extraHeaders = safeHeaders;
   return merged;
 }

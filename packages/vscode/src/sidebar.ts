@@ -9,6 +9,8 @@ import type { DsFimCompletionProvider } from "./provider.ts";
 import { type FimStatusBar, type StatusKind } from "./statusBar.ts";
 
 export const SIDEBAR_VIEW_ID = "dsFim.sidebar";
+const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([COMMAND.setApiKey, COMMAND.openSettings, COMMAND.showContext]);
+const CONTEXT_MODES = new Set<FimContextMode>(["fast", "balanced", "rich", "custom"]);
 
 export type SidebarSnapshot = {
   enabled: boolean;
@@ -93,7 +95,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
             gap: parts.gap,
           }
         : null,
-      feedback: this.feedback?.getStats() ?? { shown: 0, accepted: 0, rejected: 0 },
+      feedback: this.feedback?.getStats() ?? { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 },
       maxOutputTokens: config.maxOutputTokens,
       maxCandidates: config.maxCandidates,
       includeCodebase: config.includeCodebase,
@@ -113,7 +115,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
     if (!message || typeof message !== "object" || !("type" in message)) {
       return;
     }
-    const body = message as { type: string; value?: boolean | number; alias?: FimModelAlias; command?: string; key?: string };
+    const body = message as { type: string; value?: boolean | number | string; alias?: FimModelAlias; command?: string; key?: string };
     if (body.type === "setEnable" && typeof body.value === "boolean") {
       await updateEnable(body.value);
       return;
@@ -134,11 +136,19 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
       await updateSettings({ includeCodebase: body.value });
       return;
     }
-    if (body.type === "setSetting" && typeof body.key === "string" && (typeof body.value === "number" || typeof body.value === "boolean")) {
-      await updateSettings({ [body.key]: body.value });
+    if (
+      body.type === "setSetting" &&
+      typeof body.key === "string" &&
+      (typeof body.value === "number" || typeof body.value === "boolean" || typeof body.value === "string")
+    ) {
+      if (body.key === "contextMode" && typeof body.value === "string" && CONTEXT_MODES.has(body.value as FimContextMode)) {
+        await updateSettings({ contextMode: body.value });
+      } else if (body.key !== "contextMode" && typeof body.value !== "string") {
+        await updateSettings({ [body.key]: body.value });
+      }
       return;
     }
-    if (body.type === "command" && typeof body.command === "string") {
+    if (body.type === "command" && typeof body.command === "string" && SIDEBAR_COMMANDS.has(body.command)) {
       await vscode.commands.executeCommand(body.command);
     }
   }
@@ -206,37 +216,111 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
   <style>
     :root {
       color-scheme: light dark;
+      --ink-bg: #0f1419;
+      --ink-panel: #1a1f26;
+      --ink-panel-soft: #242a32;
+      --ink-line: #3a414a;
+      --ink-line-strong: #4e5661;
+      --ink-text: #e8e8e8;
+      --ink-text-soft: #b8b8b8;
+      --ink-text-faint: #787878;
+      --ink-accent: #8899a6;
+      --ink-accent-strong: #9caab5;
+      --signal-ok: #7e9a79;
+      --signal-warn: #c59d57;
+      --signal-danger: #b96d5c;
     }
     body {
       margin: 0;
-      padding: 12px;
-      color: var(--vscode-foreground);
+      padding: 14px 12px 18px;
+      color: var(--ink-text, var(--vscode-foreground));
       font-family: var(--vscode-font-family);
       font-size: var(--vscode-font-size);
       line-height: 1.45;
+      background:
+        radial-gradient(circle at top right, rgba(136, 153, 166, 0.09), transparent 30%),
+        linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
+        var(--ink-bg, var(--vscode-sideBar-background));
+      background-size: auto, 26px 26px, 26px 26px, auto;
     }
     h1 {
-      margin: 0 0 8px;
-      font-size: 11px;
+      margin: 0;
+      font-size: 15px;
       font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--ink-text);
+    }
+    .masthead {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0 2px 14px;
+    }
+    .eyebrow, .card-title, .metric-label {
+      color: var(--ink-text-faint, var(--vscode-descriptionForeground));
+      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
       text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--vscode-descriptionForeground);
+    }
+    .eyebrow {
+      margin-bottom: 4px;
+    }
+    .masthead-mark {
+      display: grid;
+      place-items: center;
+      width: 30px;
+      height: 30px;
+      border: 1px solid var(--ink-line-strong);
+      border-radius: 7px;
+      color: var(--ink-accent-strong);
+      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+      font-size: 14px;
+      font-weight: 700;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
     }
     .card {
-      margin-bottom: 12px;
-      padding: 10px 12px;
-      border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-      border-radius: 6px;
-      background: var(--vscode-sideBar-background);
+      margin-bottom: 10px;
+      padding: 12px;
+      border: 1px solid var(--ink-line, var(--vscode-widget-border, var(--vscode-panel-border)));
+      border-radius: 8px;
+      background: var(--ink-panel, var(--vscode-sideBar-background));
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
+    }
+    .card.hero {
+      border-color: var(--ink-line-strong);
+      background: var(--ink-panel-soft);
+    }
+    .status-top, .model-line, .metric-grid {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .status-top {
+      margin-bottom: 9px;
+    }
+    .signal {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--signal-ok);
+      box-shadow: 0 0 0 3px rgba(126, 154, 121, 0.14);
+    }
+    .signal.loading { background: var(--ink-accent-strong); box-shadow: 0 0 0 3px rgba(156,170,181,0.14); }
+    .signal.error { background: var(--signal-danger); box-shadow: 0 0 0 3px rgba(185,109,92,0.14); }
+    .signal.disabled, .signal.nokey { background: var(--signal-warn); box-shadow: 0 0 0 3px rgba(197,157,87,0.14); }
+    .status {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink-text);
     }
     .card-title {
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
       color: var(--vscode-descriptionForeground);
-      margin-bottom: 8px;
+      margin-bottom: 10px;
     }
     .field {
       margin-bottom: 8px;
@@ -244,7 +328,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     .field label {
       display: block;
       font-size: 12px;
-      color: var(--vscode-descriptionForeground);
+      color: var(--ink-text-soft, var(--vscode-descriptionForeground));
       margin-bottom: 3px;
     }
     .field input[type="number"],
@@ -252,11 +336,21 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       width: 100%;
       box-sizing: border-box;
       padding: 4px 6px;
-      border: 1px solid var(--vscode-input-border, var(--vscode-widget-border));
-      border-radius: 3px;
-      background: var(--vscode-input-background);
-      color: var(--vscode-input-foreground);
+      border: 1px solid var(--ink-line, var(--vscode-input-border, var(--vscode-widget-border)));
+      border-radius: 5px;
+      background: var(--ink-panel-soft, var(--vscode-input-background));
+      color: var(--ink-text, var(--vscode-input-foreground));
       font: inherit;
+      outline: none;
+    }
+    .field input[type="number"]:focus,
+    .field select:focus,
+    button:focus-visible,
+    input[type="checkbox"]:focus-visible,
+    input[type="range"]:focus-visible {
+      border-color: var(--ink-accent-strong);
+      outline: 2px solid rgba(156,170,181,0.3);
+      outline-offset: 1px;
     }
     .range-row {
       display: flex;
@@ -270,7 +364,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       min-width: 28px;
       text-align: right;
       font-size: 12px;
-      color: var(--vscode-descriptionForeground);
+      color: var(--ink-text-faint, var(--vscode-descriptionForeground));
     }
     .checks {
       display: flex;
@@ -289,7 +383,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       font-weight: 600;
     }
     .muted, .hint {
-      color: var(--vscode-descriptionForeground);
+      color: var(--ink-text-soft, var(--vscode-descriptionForeground));
       font-size: 12px;
     }
     .error {
@@ -311,25 +405,34 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     button {
       flex: 1;
       padding: 4px 10px;
-      border: 1px solid var(--vscode-button-border, transparent);
-      border-radius: 2px;
-      background: var(--vscode-button-secondaryBackground);
-      color: var(--vscode-button-secondaryForeground);
+      border: 1px solid var(--ink-line, var(--vscode-button-border, transparent));
+      border-radius: 5px;
+      background: var(--ink-panel-soft, var(--vscode-button-secondaryBackground));
+      color: var(--ink-text-soft, var(--vscode-button-secondaryForeground));
       font: inherit;
       cursor: pointer;
+      transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
     }
     button:hover {
-      background: var(--vscode-button-secondaryHoverBackground);
+      background: var(--vscode-button-secondaryHoverBackground, var(--ink-panel));
+      border-color: var(--ink-line-strong);
+      transform: translateY(-1px);
+    }
+    button:active {
+      transform: translateY(1px) scale(0.985);
     }
     button.primary {
-      background: var(--vscode-button-background);
-      color: var(--vscode-button-foreground);
+      background: var(--ink-accent);
+      color: #101419;
+      border-color: var(--ink-accent);
     }
     button.primary:hover {
-      background: var(--vscode-button-hoverBackground);
+      background: var(--ink-accent-strong);
     }
     button.active {
-      outline: 1px solid var(--vscode-focusBorder);
+      outline: 1px solid var(--ink-accent-strong);
+      box-shadow: inset 0 0 0 1px rgba(16,20,25,0.25);
     }
     .stack {
       display: flex;
@@ -342,15 +445,62 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       text-align: left;
     }
     ul.stats {
-      margin: 8px 0 0;
-      padding-left: 16px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    ul.stats li {
+      padding: 7px 8px;
+      border: 1px solid var(--ink-line);
+      border-radius: 5px;
+      background: var(--ink-panel-soft);
+      color: var(--ink-text-soft);
+      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+      font-size: 10px;
+    }
+    .metric-grid {
+      align-items: stretch;
+      margin-top: 10px;
+    }
+    .metric {
+      flex: 1;
+      min-width: 0;
+      padding-top: 8px;
+      border-top: 1px solid var(--ink-line);
+    }
+    .metric-value {
+      display: block;
+      margin-top: 2px;
+      color: var(--ink-text);
+      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+      font-size: 12px;
+    }
+    .model-line strong {
+      color: var(--ink-text);
+      font-size: 13px;
+    }
+    .model-line .muted {
+      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+      font-size: 10px;
     }
   </style>
 </head>
 <body>
-  <h1>DeepSeek FIM</h1>
-  <section class="card">
+  <header class="masthead">
+    <div><div class="eyebrow">FIM / CONTROL ROOM</div><h1>DeepSeek FIM</h1></div>
+    <div class="masthead-mark" aria-hidden="true">⌁</div>
+  </header>
+  <section class="card hero">
+    <div class="status-top"><span class="eyebrow">Live status</span><span id="signal" class="signal" aria-hidden="true"></span></div>
     <div class="status" id="statusText">${escapeHtml(state.statusLabel)}</div>
+    <div class="metric-grid">
+      <div class="metric"><span class="metric-label">Prompt</span><span id="metricPrompt" class="metric-value">—</span></div>
+      <div class="metric"><span class="metric-label">Suffix</span><span id="metricSuffix" class="metric-value">—</span></div>
+      <div class="metric"><span class="metric-label">Extras</span><span id="metricExtras" class="metric-value">—</span></div>
+    </div>
     <div class="error" id="statusError">${state.error ? escapeHtml(state.error) : ""}</div>
     <p class="hint">${escapeHtml(s.hint)}</p>
   </section>
@@ -458,7 +608,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       }
     </div>
     <div class="muted" id="feedbackStats" style="margin-top:6px">
-      shown ${state.feedback.shown} · accepted ${state.feedback.accepted} · rejected ${state.feedback.rejected} · rate ${(() => { const t = state.feedback.accepted + state.feedback.rejected; return t > 0 ? Math.round((state.feedback.accepted / t) * 100) : 0; })()}%
+      shown ${state.feedback.shown} · accepted ${state.feedback.accepted} · partial ${state.feedback.partialAccepted} · rejected ${state.feedback.rejected} · rate ${(() => { const t = state.feedback.accepted + state.feedback.partialAccepted + state.feedback.rejected; return t > 0 ? Math.round(((state.feedback.accepted + state.feedback.partialAccepted) / t) * 100) : 0; })()}%
     </div>
   </section>
   <script nonce="${nonce}">
@@ -473,15 +623,20 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     function apply(state) {
       document.getElementById("statusText").textContent = state.statusLabel;
       document.getElementById("statusError").textContent = state.error || "";
+      const signal = document.getElementById("signal");
+      signal.className = "signal " + state.status;
+      document.getElementById("metricPrompt").textContent = state.context ? String(state.context.prompt) : "—";
+      document.getElementById("metricSuffix").textContent = state.context ? String(state.context.suffix) : "—";
+      document.getElementById("metricExtras").textContent = state.context ? String(state.context.extras) : "—";
       document.getElementById("enable").checked = state.enabled;
       document.getElementById("flash").className = state.model === "flash" ? "primary active" : "";
       document.getElementById("pro").className = state.model === "pro" ? "primary active" : "";
       document.getElementById("keyStatus").textContent = state.hasKey ? s.keyReady : s.keyMissing;
       document.getElementById("key").textContent = state.hasKey ? s.updateKey : s.setKey;
       document.getElementById("providerLabel").textContent = state.provider === "openai-compatible" ? "OpenAI-compatible" : "DeepSeek";
-      const fbTotal = state.feedback.accepted + state.feedback.rejected;
-      const fbRate = fbTotal > 0 ? Math.round((state.feedback.accepted / fbTotal) * 100) : 0;
-      document.getElementById("feedbackStats").textContent = "shown " + state.feedback.shown + " · accepted " + state.feedback.accepted + " · rejected " + state.feedback.rejected + " · rate " + fbRate + "%";
+      const fbTotal = state.feedback.accepted + state.feedback.partialAccepted + state.feedback.rejected;
+      const fbRate = fbTotal > 0 ? Math.round(((state.feedback.accepted + state.feedback.partialAccepted) / fbTotal) * 100) : 0;
+      document.getElementById("feedbackStats").textContent = "shown " + state.feedback.shown + " · accepted " + state.feedback.accepted + " · partial " + state.feedback.partialAccepted + " · rejected " + state.feedback.rejected + " · rate " + fbRate + "%";
       document.getElementById("contextMode").value = state.contextMode;
       document.getElementById("output").value = String(state.maxOutputTokens);
       document.getElementById("candidates").value = String(state.maxCandidates);
@@ -497,14 +652,24 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       document.getElementById("streaming").checked = state.streamingGhost;
       const block = document.getElementById("statsBlock");
       if (state.context) {
-        block.innerHTML = '<ul class="stats">' +
-          '<li>prompt ' + state.context.prompt + '</li>' +
-          '<li>suffix ' + state.context.suffix + '</li>' +
-          '<li>extras ' + state.context.extras + '</li>' +
-          '<li>gap ' + (state.context.gap ? "yes" : "no") + '</li>' +
-          '</ul>';
+        const list = document.createElement("ul");
+        list.className = "stats";
+        [
+          ["prompt", state.context.prompt],
+          ["suffix", state.context.suffix],
+          ["extras", state.context.extras],
+          ["gap", state.context.gap ? "yes" : "no"],
+        ].forEach(([label, value]) => {
+          const item = document.createElement("li");
+          item.textContent = label + " " + value;
+          list.appendChild(item);
+        });
+        block.replaceChildren(list);
       } else {
-        block.innerHTML = '<p class="muted">' + s.none + '</p>';
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = s.none;
+        block.replaceChildren(empty);
       }
     }
     window.addEventListener("message", (event) => {

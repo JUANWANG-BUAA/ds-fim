@@ -9,6 +9,10 @@
 - 缓存升级为 LRU，支持容量/TTL 配置
 - API Key 不再自动从环境变量写入 SecretStorage
 - 侧边栏改为增量更新，避免整页重绘
+- 代码库检索加入 import 路径解析、工作区符号引用和最近编辑排序
+- 新增基于诊断的 Next Edit Quick Fix，可生成缺失 import 的可预览 WorkspaceEdit
+- 新增 Source Action 相邻测试文件骨架，可识别 Vitest/Jest/Pytest
+- 行内建议支持 Ctrl/Cmd + → 部分接受，反馈统计区分完整接受、部分接受和拒绝
 
 # Changelog
 

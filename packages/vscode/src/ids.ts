@@ -14,4 +14,6 @@ export const COMMAND = {
   testApiKey: "dsFim.testApiKey",
   suggestConfig: "dsFim.suggestConfig",
   showFeedback: "dsFim.showFeedback",
+  suggestNextEdit: "dsFim.suggestNextEdit",
+  suggestTestFile: "dsFim.suggestTestFile",
 } as const;

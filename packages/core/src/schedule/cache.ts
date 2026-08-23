@@ -11,8 +11,8 @@ export type CacheStats = {
   entries: number;
 };
 
-export function cacheKey(model: string, prompt: string, suffix: string, temperature?: number): string {
-  return createHash("sha256").update(`${model}\0${temperature ?? ""}\0${prompt}\0${suffix}`).digest("hex");
+export function cacheKey(model: string, prompt: string, suffix: string, temperature?: number, scope = ""): string {
+  return createHash("sha256").update(`${scope}\0${model}\0${temperature ?? ""}\0${prompt}\0${suffix}`).digest("hex");
 }
 
 export class CompletionCache {

@@ -14,6 +14,15 @@ class FakeClient implements FimClient {
   }
 }
 
+class CountingClient implements FimClient {
+  readonly id = "counting";
+  calls = 0;
+  async complete(_request: FimClientRequest): Promise<FimClientResponse> {
+    this.calls += 1;
+    return { text: `candidate-${this.calls}`, finishReason: "stop" };
+  }
+}
+
 describe("clampConfig", () => {
   it("caps output at the official FIM 4k limit", () => {
     expect(clampConfig({ maxOutputTokens: 99_000 }).maxOutputTokens).toBe(FIM_API_OUTPUT_MAX);
@@ -82,5 +91,18 @@ describe("FimEngine", () => {
     if (second.ok) {
       expect(second.cacheHit).toBe(true);
     }
+  });
+
+  it("honors the configured candidate count up to five", async () => {
+    const client = new CountingClient();
+    const engine = new FimEngine(client);
+    const result = await engine.completeMany({
+      apiKey: "sk-test",
+      signal: new AbortController().signal,
+      config: { ...DEFAULT_FIM_CONFIG, maxCandidates: 5 },
+      input: { filepath: "a.ts", languageId: "typescript", text: "const a = ", cursorOffset: 10, extras: [] },
+    });
+    expect(result).toHaveLength(5);
+    expect(client.calls).toBe(5);
   });
 });

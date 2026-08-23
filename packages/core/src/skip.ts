@@ -30,17 +30,17 @@ function isInsideCommentOrString(input: CompleteInput): boolean {
   const suffix = input.text.slice(input.cursorOffset);
   const lastLine = prefix.split("\n").pop() ?? "";
 
-  if (HASH_COMMENTS.has(input.languageId) && lastLine.includes("#")) {
+  if (HASH_COMMENTS.has(input.languageId) && lineCommentIndex(lastLine, "#") >= 0) {
     return true;
   }
-  if (DASH_COMMENTS.has(input.languageId) && lastLine.includes("--")) {
+  if (DASH_COMMENTS.has(input.languageId) && lineCommentIndex(lastLine, "--") >= 0) {
     return true;
   }
-  if (lastLine.includes("//")) {
+  if (lineCommentIndex(lastLine, "//") >= 0) {
     return true;
   }
 
-  if (prefix.includes("/*") && !suffix.includes("*/")) {
+  if (prefix.lastIndexOf("/*") > prefix.lastIndexOf("*/")) {
     return true;
   }
   if (prefix.includes('"""') && countUnescaped(prefix, '"') % 2 === 1) {
@@ -56,6 +56,32 @@ function isInsideCommentOrString(input: CompleteInput): boolean {
   }
 
   return false;
+}
+
+function lineCommentIndex(line: string, marker: string): number {
+  let quote = "";
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\" && quote) {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = "";
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (line.startsWith(marker, index)) return index;
+  }
+  return -1;
 }
 
 export function shouldSkip(input: CompleteInput, config: FimConfig): string | undefined {

@@ -90,11 +90,12 @@ export class FimStatusBar implements vscode.Disposable {
 
 function tooltip(status: string, model: string, provider: string, metrics = ""): vscode.MarkdownString {
   const md = new vscode.MarkdownString(undefined, true);
-  md.isTrusted = true;
+  md.isTrusted = { enabledCommands: [COMMAND.openSettings, COMMAND.setApiKey] };
   md.supportThemeIcons = true;
-  md.appendMarkdown(`**DeepSeek FIM** · ${model} · ${provider}\n\n${status}\n\n`);
+  md.appendMarkdown("**DeepSeek FIM** · ");
+  md.appendText(`${model} · ${provider}\n\n${status}\n\n`);
   if (metrics) {
-    md.appendMarkdown(`\n${metrics}\n`);
+    md.appendText(`\n${metrics}\n`);
   }
   md.appendMarkdown(
     `[$(gear) ${vscode.l10n.t("Settings")}](command:${COMMAND.openSettings}) · [$(key) ${vscode.l10n.t("API Key")}](command:${COMMAND.setApiKey})`,

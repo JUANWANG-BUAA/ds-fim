@@ -15,3 +15,10 @@ export function redactSecrets(text: string): string {
   }
   return out;
 }
+
+export function redactContextSecrets(text: string): string {
+  return text.replace(
+    /(sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----)/gu,
+    (secret) => "•".repeat(secret.length),
+  );
+}

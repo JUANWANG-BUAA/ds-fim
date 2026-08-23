@@ -1,5 +1,4 @@
 {
-  "provider": "deepseek",
   "model": "deepseek-v4-flash",
   "maxInputChars": 32000,
   "maxSuffixChars": 8000,

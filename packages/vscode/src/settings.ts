@@ -49,6 +49,59 @@ let projectConfigCache: { raw: string; parsed: Partial<FimConfig> } | undefined;
 let projectConfigCacheAt = 0;
 const PROJECT_CONFIG_CACHE_TTL_MS = 2_000;
 
+const PROJECT_CONFIG_KEYS = new Set<keyof FimConfig>([
+  "model",
+  "maxInputChars",
+  "maxSuffixChars",
+  "maxOutputTokens",
+  "maxCompletionLines",
+  "headerChars",
+  "extrasBudgetChars",
+  "maxExtraFiles",
+  "maxExtraFileChars",
+  "minPromptChars",
+  "temperature",
+  "debounceMs",
+  "timeoutMs",
+  "maxRetries",
+  "retryDelayMs",
+  "cacheTtlMs",
+  "cacheMaxEntries",
+  "maxCandidates",
+  "streamingGhost",
+  "includeCodebase",
+  "maxCodebaseFiles",
+  "codebaseBudgetChars",
+  "includeOpenTabs",
+  "enableInMarkup",
+]);
+
+function parseProjectConfig(raw: string): Partial<FimConfig> | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const source = value as Record<string, unknown>;
+  const safe: Partial<FimConfig> = {};
+  for (const key of PROJECT_CONFIG_KEYS) {
+    const item = source[key];
+    if (item === undefined) {
+      continue;
+    }
+    if (key === "model" && typeof item === "string") {
+      safe.model = item.trim().slice(0, 120);
+    } else if (typeof item === "number" || typeof item === "boolean") {
+      (safe as Record<string, unknown>)[key] = item;
+    }
+  }
+  return safe;
+}
+
 function loadProjectConfig(): Partial<FimConfig> {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
@@ -61,11 +114,17 @@ function loadProjectConfig(): Partial<FimConfig> {
       if (projectConfigCache && projectConfigCache.raw === raw && Date.now() - projectConfigCacheAt < PROJECT_CONFIG_CACHE_TTL_MS) {
         return projectConfigCache.parsed;
       }
-      const parsed = JSON.parse(raw) as Partial<FimConfig>;
-      projectConfigCache = { raw, parsed: parsed && typeof parsed === "object" ? parsed : {} };
+      const parsed = parseProjectConfig(raw);
+      if (!parsed) {
+        throw new SyntaxError("invalid JSON");
+      }
+      projectConfigCache = { raw, parsed };
       projectConfigCacheAt = Date.now();
       return projectConfigCache.parsed;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        continue;
+      }
       if (!projectConfigWarningShown) {
         projectConfigWarningShown = true;
         void vscode.window.showWarningMessage(
@@ -159,7 +218,25 @@ export async function updateProvider(provider: FimProviderId): Promise<void> {
 
 export async function updateSettings(values: Record<string, unknown>): Promise<void> {
   const cfg = vscode.workspace.getConfiguration("dsFim");
+  const allowed = new Set([
+    "contextMode",
+    "maxInputChars",
+    "maxSuffixChars",
+    "maxOutputTokens",
+    "maxCompletionLines",
+    "temperature",
+    "timeoutMs",
+    "maxExtraFiles",
+    "includeOpenTabs",
+    "includeCodebase",
+    "enableInMarkup",
+    "streamingGhost",
+    "maxCandidates",
+  ]);
   for (const [key, value] of Object.entries(values)) {
+    if (!allowed.has(key)) {
+      continue;
+    }
     await cfg.update(key, value, vscode.ConfigurationTarget.Global);
   }
 }

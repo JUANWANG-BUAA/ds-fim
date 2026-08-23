@@ -31,4 +31,15 @@ describe("shouldSkip", () => {
     );
     expect(result).toBeUndefined();
   });
+
+  it("does not treat a URL inside a string as a comment", () => {
+    const input = {
+      filepath: "a.ts",
+      languageId: "typescript",
+      text: 'const endpoint = "https://example.com/api";\nconst value = ' ,
+      cursorOffset: 63,
+      extras: [],
+    };
+    expect(shouldSkip(input, DEFAULT_FIM_CONFIG)).toBeUndefined();
+  });
 });

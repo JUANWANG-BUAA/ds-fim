@@ -57,6 +57,14 @@ describe("FeedbackTracker", () => {
     expect(tracker.getStats().accepted).toBe(0);
   });
 
+  it("records a meaningful prefix as a partial acceptance", () => {
+    const tracker = createTracker();
+    tracker.recordShown("file:///a.ts", ["hello world"]);
+    emitChange("file:///a.ts", "hello ");
+    expect(tracker.getStats().partialAccepted).toBe(1);
+    expect(tracker.acceptanceRate()).toBe(1);
+  });
+
   it("counts a new suggestion as rejecting the previous one", () => {
     const tracker = createTracker();
     tracker.recordShown("file:///a.ts", ["first"]);

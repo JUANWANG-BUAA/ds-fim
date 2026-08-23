@@ -32,7 +32,14 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "%capability.untrusted%"
+      "description": "%capability.untrusted%",
+      "restrictedConfigurations": [
+        "dsFim.apiBase",
+        "dsFim.extraHeaders",
+        "dsFim.provider",
+        "dsFim.customModel",
+        "dsFim.apiKeyPrefix"
+      ]
     },
     "virtualWorkspaces": {
       "supported": true
@@ -117,6 +124,18 @@
         "title": "%command.showFeedback%",
         "category": "%category%",
         "icon": "$(graph-line)"
+      },
+      {
+        "command": "dsFim.suggestNextEdit",
+        "title": "%command.suggestNextEdit%",
+        "category": "%category%",
+        "icon": "$(lightbulb-autofix)"
+      },
+      {
+        "command": "dsFim.suggestTestFile",
+        "title": "%command.suggestTestFile%",
+        "category": "%category%",
+        "icon": "$(beaker)"
       }
     ],
     "menus": {
@@ -159,6 +178,12 @@
         },
         {
           "command": "dsFim.showFeedback"
+        },
+        {
+          "command": "dsFim.suggestNextEdit"
+        },
+        {
+          "command": "dsFim.suggestTestFile"
         }
       ],
       "view/title": [
@@ -184,6 +209,21 @@
         "command": "dsFim.cycleCandidate",
         "key": "ctrl+alt+.",
         "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "dsFim.suggestNextEdit",
+        "key": "ctrl+alt+enter",
+        "when": "editorTextFocus && !editorReadonly"
+      },
+      {
+        "command": "editor.action.inlineSuggest.acceptNextWord",
+        "key": "ctrl+right",
+        "when": "editorTextFocus && inlineSuggestionVisible"
+      },
+      {
+        "command": "editor.action.inlineSuggest.acceptNextWord",
+        "key": "cmd+right",
+        "when": "editorTextFocus && inlineSuggestionVisible"
       }
     ],
     "viewsContainers": {

@@ -3,6 +3,7 @@ import * as vscode from "vscode";
 export type FeedbackStats = {
   shown: number;
   accepted: number;
+  partialAccepted: number;
   rejected: number;
 };
 
@@ -16,13 +17,18 @@ const STATE_KEY = "dsFim.feedback";
 
 export class FeedbackTracker implements vscode.Disposable {
   private pending: Pending | undefined;
-  private stats: FeedbackStats = { shown: 0, accepted: 0, rejected: 0 };
+  private stats: FeedbackStats = { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 };
   private readonly disposable: vscode.Disposable;
 
   constructor(private readonly state: vscode.Memento) {
     const saved = this.state.get<FeedbackStats>(STATE_KEY);
     if (saved) {
-      this.stats = { shown: saved.shown ?? 0, accepted: saved.accepted ?? 0, rejected: saved.rejected ?? 0 };
+      this.stats = {
+        shown: saved.shown ?? 0,
+        accepted: saved.accepted ?? 0,
+        partialAccepted: saved.partialAccepted ?? 0,
+        rejected: saved.rejected ?? 0,
+      };
     }
     this.disposable = vscode.workspace.onDidChangeTextDocument((event) => this.onChange(event));
   }
@@ -51,12 +57,23 @@ export class FeedbackTracker implements vscode.Disposable {
     if (!inserted || inserted.trim().length === 0) {
       return;
     }
-    const normalized = inserted.replace(/\r?\n$/, "").trimEnd();
+    const insertedText = inserted.replace(/\r?\n$/, "");
+    const normalized = insertedText.trimEnd();
     const matched = this.pending.texts.some(
       (text) => text.length > 0 && normalized === text.trimEnd(),
     );
     if (matched) {
       this.stats.accepted += 1;
+      this.pending = undefined;
+      this.persist();
+      return;
+    }
+    const partial = this.pending.texts.some((text) => {
+      const candidate = text.trimEnd();
+      return /\s$/u.test(insertedText) && normalized.length >= 2 && normalized.length < candidate.length && candidate.startsWith(normalized);
+    });
+    if (partial) {
+      this.stats.partialAccepted += 1;
       this.pending = undefined;
       this.persist();
     }
@@ -67,8 +84,8 @@ export class FeedbackTracker implements vscode.Disposable {
   }
 
   acceptanceRate(): number {
-    const total = this.stats.accepted + this.stats.rejected;
-    return total === 0 ? 0 : this.stats.accepted / total;
+    const total = this.stats.accepted + this.stats.partialAccepted + this.stats.rejected;
+    return total === 0 ? 0 : (this.stats.accepted + this.stats.partialAccepted) / total;
   }
 
   dispose(): void {

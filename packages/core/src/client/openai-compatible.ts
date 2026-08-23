@@ -60,9 +60,9 @@ export class OpenAiCompatibleFimClient implements FimClient {
         {
           method: "POST",
           headers: {
+            ...(request.extraHeaders ?? {}),
             Authorization: `Bearer ${request.apiKey}`,
             "Content-Type": "application/json",
-            ...(request.extraHeaders ?? {}),
           },
           body: JSON.stringify({
             model: request.model,

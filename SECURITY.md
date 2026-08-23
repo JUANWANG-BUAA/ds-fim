@@ -8,6 +8,8 @@
 - 不会写入 `settings.json`。
 - 环境变量中的 key 不会自动持久化到 SecretStorage。
 - 日志中会脱敏 `sk-` 和 `Bearer` 格式的密钥。
+- 代码库上下文会跳过 `.env`、凭据、证书等敏感文件，并在发送前遮盖常见 API Key、Bearer Token 和 PEM 私钥。
+- 未信任的工作区不会启用代码补全；项目 `.dsfim.json` 不能覆盖 API Base、Provider 或自定义 Header。
 
 ## 仓库安全
 
