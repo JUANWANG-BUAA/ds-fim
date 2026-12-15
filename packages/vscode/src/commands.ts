@@ -1,11 +1,13 @@
-import { createFimClient, type FimModelAlias } from "@ds-fim/core";
+import { createFimClient } from "@ds-fim/core";
 import * as vscode from "vscode";
 import type { FeedbackTracker } from "./feedback.ts";
 import { COMMAND, EXTENSION_ID } from "./ids.ts";
+import { redactSecrets } from "./redact.ts";
+import { selectModel } from "./model-picker.ts";
 import { showStatusMenu } from "./menu.ts";
 import type { DsFimCompletionProvider } from "./provider.ts";
 import type { ApiKeyStore } from "./secrets.ts";
-import { isEnabled, readFimConfig, updateEnable, updateModelAlias, updateSettings } from "./settings.ts";
+import { isEnabled, readFimConfig, updateEnable, updateSettings } from "./settings.ts";
 import { SIDEBAR_VIEW_ID } from "./sidebar.ts";
 import { syncStatus, type FimStatusBar } from "./statusBar.ts";
 import type { UiHub } from "./ui-hub.ts";
@@ -27,23 +29,14 @@ export function registerCommands(
     vscode.commands.registerCommand(COMMAND.openSidebar, async () => {
       await vscode.commands.executeCommand(`${SIDEBAR_VIEW_ID}.focus`);
     }),
-    vscode.commands.registerCommand(COMMAND.selectModel, async (alias?: FimModelAlias) => {
-      let chosen = alias;
-      if (!chosen) {
-        const picked = await vscode.window.showQuickPick(
-          [
-            { label: "Flash", description: "deepseek-v4-flash", alias: "flash" as const },
-            { label: "Pro", description: "deepseek-v4-pro", alias: "pro" as const },
-          ] satisfies Array<vscode.QuickPickItem & { alias: FimModelAlias }>,
-          { title: vscode.l10n.t("FIM model"), placeHolder: vscode.l10n.t("Choose a model") },
-        );
-        chosen = picked?.alias;
+    vscode.commands.registerCommand(COMMAND.selectModel, async (id?: string) => {
+      const before = readFimConfig().model;
+      await selectModel(keys, id);
+      if (before !== readFimConfig().model) {
+        provider.reset();
+        await syncStatus(status, Boolean(await keys.get()));
+        hub.ping();
       }
-      if (!chosen) {
-        return;
-      }
-      await updateModelAlias(chosen);
-      await syncStatus(status, Boolean(await keys.get()));
     }),
     vscode.commands.registerCommand(COMMAND.setApiKey, async () => {
       const value = await vscode.window.showInputBox({
@@ -71,7 +64,7 @@ export function registerCommands(
     }),
     vscode.commands.registerCommand(COMMAND.clearApiKey, async () => {
       await keys.clear();
-      await syncStatus(status, false);
+      await syncStatus(status, Boolean(await keys.get()));
       hub.ping();
       void vscode.window.showInformationMessage(vscode.l10n.t("DeepSeek FIM: API key cleared."));
     }),
@@ -115,6 +108,7 @@ export function registerCommands(
           apiBase: config.apiBase,
           apiKey,
           model: config.model,
+          extraHeaders: config.extraHeaders,
           prompt: "// ping\n",
           suffix: "",
           maxTokens: 1,
@@ -126,30 +120,30 @@ export function registerCommands(
         void vscode.window.showInformationMessage(vscode.l10n.t("DeepSeek FIM: API key works."));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        void vscode.window.showErrorMessage(vscode.l10n.t("DeepSeek FIM: API key check failed — {0}", message));
+        void vscode.window.showErrorMessage(vscode.l10n.t("DeepSeek FIM: API key check failed — {0}", redactSecrets(message)));
       }
     }),
     vscode.commands.registerCommand(COMMAND.suggestConfig, async () => {
       const presets = [
         {
           label: vscode.l10n.t("$(zap) Fast & Cheap"),
-          description: vscode.l10n.t("Flash, smaller output, tighter context"),
-          settings: { model: "flash", maxOutputTokens: 64, temperature: 0.1, maxInputChars: 16_000, maxSuffixChars: 4_000, maxExtraFiles: 1, maxCandidates: 1 },
+          description: vscode.l10n.t("Smaller output, tighter context"),
+          settings: { contextMode: "fast", maxOutputTokens: 64, temperature: 0.1, maxCandidates: 1 },
         },
         {
           label: vscode.l10n.t("$(balance) Balanced"),
           description: vscode.l10n.t("Current defaults"),
-          settings: { model: "flash", maxOutputTokens: 128, temperature: 0.2, maxInputChars: 32_000, maxSuffixChars: 8_000, maxExtraFiles: 2, maxCandidates: 1 },
+          settings: { contextMode: "balanced", maxOutputTokens: 128, temperature: 0.2, maxCandidates: 1 },
         },
         {
           label: vscode.l10n.t("$(rocket) Quality"),
-          description: vscode.l10n.t("Pro, more output, more context"),
-          settings: { model: "pro", maxOutputTokens: 256, temperature: 0.3, maxInputChars: 64_000, maxSuffixChars: 12_000, maxExtraFiles: 4, maxCandidates: 2 },
+          description: vscode.l10n.t("More output, more context"),
+          settings: { contextMode: "rich", maxOutputTokens: 256, temperature: 0.3, maxCandidates: 2 },
         },
         {
           label: vscode.l10n.t("$(database) Codebase Aware"),
           description: vscode.l10n.t("Include workspace-related files"),
-          settings: { model: "flash", maxOutputTokens: 128, temperature: 0.2, includeCodebase: true, maxCodebaseFiles: 5, codebaseBudgetChars: 16_000, maxExtraFiles: 3 },
+          settings: { contextMode: "rich", maxOutputTokens: 128, temperature: 0.2, maxCandidates: 1 },
         },
       ];
       const picked = await vscode.window.showQuickPick(presets, {

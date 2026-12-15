@@ -4,14 +4,14 @@ export type FimProviderId = (typeof FIM_PROVIDERS)[number];
 export const FIM_CONTEXT_MODES = ["fast", "balanced", "rich", "custom"] as const;
 export type FimContextMode = (typeof FIM_CONTEXT_MODES)[number];
 
-export const FIM_MODELS = ["deepseek-v4-flash", "deepseek-v4-pro"] as const;
 export type FimModelId = string;
 
 export const FIM_MODEL_ALIASES = {
-  flash: "deepseek-v4-flash",
+  flash: "deepseek-flash",
   pro: "deepseek-v4-pro",
 } as const;
 
+export const FIM_MODELS = Object.values(FIM_MODEL_ALIASES);
 export type FimModelAlias = keyof typeof FIM_MODEL_ALIASES;
 
 export type ExtraFile = {
@@ -121,6 +121,7 @@ export type CompleteRequest = {
 };
 
 export type FimClientRequest = {
+  provider?: FimProviderId;
   apiBase: string;
   apiKey: string;
   model: string;

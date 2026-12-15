@@ -1,20 +1,19 @@
-import type { FimContextMode, FimModelAlias } from "@ds-fim/core";
+import type { FimContextMode } from "@ds-fim/core";
 import * as vscode from "vscode";
 import { COMMAND } from "./ids.ts";
-import { isEnabled, readContextMode, readModelAlias, updateEnable, updateModelAlias, updateSettings } from "./settings.ts";
+import { isEnabled, readContextMode, readFimConfig, updateEnable, updateSettings } from "./settings.ts";
 import type { ApiKeyStore } from "./secrets.ts";
 import { syncStatus, type FimStatusBar } from "./statusBar.ts";
 
 type MenuPick = vscode.QuickPickItem & {
-  action?: "toggle" | "model" | "context" | "command";
-  alias?: FimModelAlias;
+  action?: "toggle" | "context" | "command";
   contextMode?: FimContextMode;
   command?: string;
 };
 
 export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): Promise<void> {
   const enabled = isEnabled();
-  const current = readModelAlias();
+  const current = readFimConfig().model;
   const currentMode = readContextMode();
   const hasKey = Boolean(await keys.get());
 
@@ -28,20 +27,10 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
     },
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     {
-      label: vscode.l10n.t("$(zap) Flash"),
-      description: vscode.l10n.t("Faster, cheaper"),
-      detail: "deepseek-v4-flash",
-      picked: current === "flash",
-      action: "model",
-      alias: "flash",
-    },
-    {
-      label: vscode.l10n.t("$(rocket) Pro"),
-      description: vscode.l10n.t("Slower, closer copies"),
-      detail: "deepseek-v4-pro",
-      picked: current === "pro",
-      action: "model",
-      alias: "pro",
+      label: vscode.l10n.t("$(symbol-method) Select model…"),
+      description: current,
+      action: "command",
+      command: COMMAND.selectModel,
     },
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     {
@@ -74,9 +63,7 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
     },
     { label: "", kind: vscode.QuickPickItemKind.Separator },
     {
-      label: hasKey
-        ? vscode.l10n.t("$(key) Update API Key")
-        : vscode.l10n.t("$(key) Set API Key"),
+      label: hasKey ? vscode.l10n.t("$(key) Update API Key") : vscode.l10n.t("$(key) Set API Key"),
       description: vscode.l10n.t("Stored in the OS keychain"),
       action: "command",
       command: COMMAND.setApiKey,
@@ -114,7 +101,7 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
     },
   ];
 
-  if (hasKey) {
+  if (hasKey && !keys.usesEnvironment()) {
     items.push({
       label: vscode.l10n.t("$(trash) Clear API Key"),
       action: "command",
@@ -122,6 +109,9 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
     });
   }
 
+  for (const item of items) {
+    if (item.action === "context" && item.picked) item.label = "$(check) " + item.label.replace(/^\$\([^)]+\) /, "");
+  }
   const picked = await vscode.window.showQuickPick(items, {
     title: "DeepSeek FIM",
     placeHolder: vscode.l10n.t("Choose an action"),
@@ -134,11 +124,6 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
   if (picked.action === "toggle") {
     await updateEnable(!enabled);
     await syncStatus(status, Boolean(await keys.get()));
-    return;
-  }
-  if (picked.action === "model" && picked.alias) {
-    await updateModelAlias(picked.alias);
-    await syncStatus(status, hasKey);
     return;
   }
   if (picked.action === "context" && picked.contextMode) {

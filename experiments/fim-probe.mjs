@@ -77,7 +77,7 @@ async function buildCases() {
   const cases = [
     {
       id: "fib-flash-nostream",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: false,
       prompt: fibPrompt,
       suffix: fibSuffix,
@@ -85,7 +85,7 @@ async function buildCases() {
     },
     {
       id: "fib-flash-stream-1",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: fibPrompt,
       suffix: fibSuffix,
@@ -93,7 +93,7 @@ async function buildCases() {
     },
     {
       id: "fib-flash-stream-2",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: fibPrompt,
       suffix: fibSuffix,
@@ -101,7 +101,7 @@ async function buildCases() {
     },
     {
       id: "fib-flash-stream-3",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: fibPrompt,
       suffix: fibSuffix,
@@ -109,7 +109,7 @@ async function buildCases() {
     },
     {
       id: "ts-hash-large-flash",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: hashHole.prompt,
       suffix: hashHole.suffix,
@@ -117,7 +117,7 @@ async function buildCases() {
     },
     {
       id: "ts-hash-tiny-flash",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: currentLineOnly.prompt,
       suffix: currentLineOnly.suffix,
@@ -125,7 +125,7 @@ async function buildCases() {
     },
     {
       id: "ts-auth-large-flash",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       stream: true,
       prompt: authHole.prompt,
       suffix: authHole.suffix,

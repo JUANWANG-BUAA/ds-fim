@@ -1,0 +1,186 @@
+// Exercise the built extension with a minimal VS Code host and a loopback-only FIM server.
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { createServer } = require("node:http");
+const path = require("node:path");
+const { Script } = require("node:vm");
+const { once } = require("node:events");
+
+const root = path.resolve(process.argv[2] ?? "packages/vscode");
+const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+const noop = () => {};
+const disposable = { dispose: noop };
+const event = () => disposable;
+
+async function main() {
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    if (req.headers.authorization !== "Bearer sk-synthetic") return res.writeHead(403).end();
+    if (req.url === "/models") return res.end(JSON.stringify({ data: [{ id: "remote-model" }] }));
+    if (req.url !== "/beta/completions") return res.writeHead(404).end();
+    let payload = "";
+    for await (const chunk of req) payload += chunk;
+    requests.push(JSON.parse(payload));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end('data: {"choices":[{"text":"42;","finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const subscriptions = [];
+  try {
+    const base = "http://127.0.0.1:" + server.address().port + "/beta";
+    const values = { apiBase: base, contextMode: "fast" };
+    const commands = new Map();
+    let provider, sidebar;
+    const choices = ["list", "remote-model"];
+    const src = "const answer = ";
+    const doc = {
+      uri: { fsPath: "/app/main.ts", scheme: "file", toString: () => "/app/main.ts" },
+      fileName: "/app/main.ts",
+      version: 1,
+      languageId: "typescript",
+      offsetAt: (n) => n,
+      positionAt: (n) => n,
+      getText: (range) => src.slice(range.start, range.end),
+    };
+    const fake = {
+      EventEmitter: class {
+        event = event;
+        fire = noop;
+        dispose = noop;
+      },
+      Range: class {
+        constructor(start, end) {
+          this.start = start;
+          this.end = end;
+        }
+      },
+      InlineCompletionItem: class {
+        constructor(text) {
+          this.insertText = text;
+        }
+      },
+      MarkdownString: class {
+        appendText = noop;
+        appendMarkdown = noop;
+      },
+      InlineCompletionTriggerKind: { Automatic: 1, Invoke: 0 },
+      CodeActionKind: {},
+      StatusBarAlignment: {},
+      ConfigurationTarget: { Global: 1 },
+      l10n: { t: (s) => s },
+      workspace: {
+        isTrusted: true,
+        textDocuments: [doc],
+        getWorkspaceFolder: () => ({ uri: { fsPath: "/app" } }),
+        getConfiguration: () => ({
+          get: (k, d) => values[k] ?? d,
+          inspect: (k) => ({ globalValue: values[k] }),
+          update: async (k, v) => {
+            values[k] = v;
+          },
+        }),
+        onDidChangeWorkspaceFolders: event,
+        onDidGrantWorkspaceTrust: event,
+        onDidChangeConfiguration: event,
+        onDidChangeTextDocument: event,
+        createFileSystemWatcher: () => ({ onDidChange: event, onDidCreate: event, onDidDelete: event, ...disposable }),
+      },
+      commands: {
+        registerCommand: (k, fn) => {
+          commands.set(k, fn);
+          return disposable;
+        },
+        executeCommand: (k, ...args) => commands.get(k)?.(...args),
+      },
+      languages: {
+        registerInlineCompletionItemProvider: (_, p) => {
+          provider = p;
+          return disposable;
+        },
+        registerCodeActionsProvider: event,
+      },
+      window: {
+        createOutputChannel: () => ({ appendLine: console.log, ...disposable }),
+        createStatusBarItem: () => ({ show: noop, ...disposable }),
+        activeTextEditor: { document: doc, selections: [{}], selection: { isEmpty: true, active: src.length } },
+        onDidChangeActiveTextEditor: event,
+        registerWebviewViewProvider: (_, s) => {
+          sidebar = s;
+          return disposable;
+        },
+        showQuickPick: async (items) => {
+          const id = choices.shift();
+          assert.ok(id, "Unexpected picker");
+          return items.find((x) => x.id === id || x.action === id);
+        },
+      },
+    };
+    const ext = { exports: {} };
+    const bundle = readFileSync(path.join(root, manifest.main), "utf8");
+    new Function("module", "exports", "require", bundle)(ext, ext.exports, (id) =>
+      id === "vscode" ? fake : require(id),
+    );
+    const state = { get: noop, update: async () => {} };
+    await ext.exports.activate({
+      subscriptions,
+      globalState: state,
+      workspaceState: state,
+      secrets: { get: async () => "sk-synthetic", onDidChange: event },
+    });
+    const view = {
+      visible: true,
+      webview: { onDidReceiveMessage: event, postMessage: async () => true },
+      onDidChangeVisibility: event,
+      onDidDispose: event,
+    };
+    sidebar.resolveWebviewView(view);
+    await new Promise((r) => setImmediate(r));
+    assert.match(view.webview.html, /id="chooseModel"/);
+    const script = view.webview.html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+    new Script(script);
+    assert.ok(!view.webview.html.includes("sk-synthetic"));
+    for (const [, command] of view.webview.html.matchAll(/data-command="([^"]+)"/g)) {
+      assert.ok(commands.has(command), "unregistered sidebar command " + command);
+    }
+    for (const [, key] of view.webview.html.matchAll(/data-setting="([^"]+)"/g)) {
+      assert.ok(
+        manifest.contributes.configuration.some((group) => "dsFim." + key in group.properties),
+        "unknown setting " + key,
+      );
+    }
+    for (const match of script.matchAll(/byId\("([^"]+)"\)/g)) {
+      assert.ok(view.webview.html.includes('id="' + match[1] + '"'), "missing webview control " + match[1]);
+    }
+    for (const [arg, expected] of [
+      ["flash", "deepseek-flash"],
+      ["pro", "deepseek-v4-pro"],
+      ["org/custom:v2", "org/custom:v2"],
+      [undefined, "remote-model"],
+    ]) {
+      await commands.get("dsFim.selectModel")(arg);
+      const result = await provider.provideInlineCompletionItems(
+        doc,
+        src.length,
+        { triggerKind: 0 },
+        { onCancellationRequested: event },
+      );
+      assert.equal(result?.[0]?.insertText, "42;");
+      assert.equal(requests.at(-1).model, expected);
+      assert.ok(requests.at(-1).prompt.endsWith(src));
+    }
+    assert.equal(requests.length, 4);
+    console.log(
+      "Smoke OK",
+      manifest.version,
+      requests.map((r) => r.model),
+    );
+  } finally {
+    subscriptions.forEach((s) => s.dispose());
+    server.close();
+  }
+}
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

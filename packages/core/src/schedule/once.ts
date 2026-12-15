@@ -1,4 +1,5 @@
 export function anySignal(signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
   const controller = new AbortController();
   const onAbort = (signal: AbortSignal) => {
     if (!controller.signal.aborted) {

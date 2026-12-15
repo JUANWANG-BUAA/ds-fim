@@ -1,4 +1,4 @@
-import type { FimConfig, FimContextMode } from "./types.ts";
+import { FIM_MODEL_ALIASES, type FimConfig, type FimContextMode } from "./types.ts";
 
 export const FIM_API_OUTPUT_MAX = 4096;
 export const FIM_API_OUTPUT_MIN = 16;
@@ -19,7 +19,7 @@ export const DEFAULT_FIM_CONFIG: FimConfig = {
   provider: "deepseek",
   contextMode: "balanced",
   apiBase: "https://api.deepseek.com/beta",
-  model: "deepseek-v4-flash",
+  model: FIM_MODEL_ALIASES.flash,
   apiKeyPrefix: "sk-",
   maxInputChars: 32_000,
   maxSuffixChars: 8_000,
@@ -31,7 +31,7 @@ export const DEFAULT_FIM_CONFIG: FimConfig = {
   maxExtraFileChars: 4_000,
   minPromptChars: 8,
   temperature: 0.2,
-  debounceMs: 180,
+  debounceMs: 90,
   timeoutMs: 8_000,
   maxRetries: 1,
   retryDelayMs: 500,

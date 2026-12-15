@@ -1,5 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { isEnabled } from "./settings.ts";
+import { isSensitivePath } from "./redact.ts";
 
 type Definition = vscode.Location | vscode.LocationLink;
 
@@ -17,15 +19,21 @@ export class NextEditCodeActionProvider implements vscode.CodeActionProvider {
     document: vscode.TextDocument,
     _range: vscode.Range,
     context: vscode.CodeActionContext,
+    token: vscode.CancellationToken,
   ): Promise<vscode.CodeAction[]> {
+    if (!isEnabled() || !vscode.workspace.isTrusted || isSensitivePath(document.fileName)) return [];
     const actions: vscode.CodeAction[] = [];
+    const seen = new Set<string>();
+    let source: string | undefined;
     for (const diagnostic of context.diagnostics) {
+      if (token.isCancellationRequested || (context.only && !context.only.contains(vscode.CodeActionKind.QuickFix))) break;
       const symbol = missingSymbol(diagnostic.message);
-      if (!symbol) continue;
+      if (!symbol || seen.has(symbol)) continue;
+      seen.add(symbol);
       const target = await findDefinition(document, diagnostic.range.start, symbol);
       if (!target || target.toString() === document.uri.toString()) continue;
       const statement = importStatement(document, symbol, target);
-      if (!statement || alreadyImported(document.getText(), symbol, statement)) continue;
+      if (!statement || alreadyImported(source ??= document.getText(), symbol, statement)) continue;
 
       const action = new vscode.CodeAction(
         `DeepSeek FIM: import ${symbol}`,
@@ -38,7 +46,7 @@ export class NextEditCodeActionProvider implements vscode.CodeActionProvider {
       action.isPreferred = true;
       actions.push(action);
     }
-    if (context.only?.contains(vscode.CodeActionKind.Source)) {
+    if (!token.isCancellationRequested && context.only?.contains(vscode.CodeActionKind.Source)) {
       const testAction = await buildTestAction(document);
       if (testAction) actions.push(testAction);
     }

@@ -5,12 +5,14 @@
   "packageManager": "pnpm@9.15.0",
   "scripts": {
     "test": "pnpm -r test",
+    "bench": "node --expose-gc experiments/context-bench.mjs",
+    "smoke": "node experiments/extension-smoke.cjs",
     "build": "pnpm --filter ds-fim build",
     "watch": "pnpm --filter ds-fim watch",
     "typecheck": "pnpm -r typecheck",
     "package": "pnpm --filter ds-fim package"
   },
-  "description": "DeepSeek V4 Beta Fill-In-the-Middle for VS Code / Cursor. Tab-only, BYOK.",
+  "description": "DeepSeek Beta Fill-In-the-Middle for VS Code / Cursor. Tab-only, BYOK.",
   "license": "MIT",
   "repository": {
     "type": "git",

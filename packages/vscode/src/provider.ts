@@ -1,36 +1,41 @@
-import { approxTokensForModel, FimEngine, wait, type ContextParts } from "@ds-fim/core";
+import { FimEngine, wait, type ContextParts, type CompleteRequest, type CompleteOk } from "@ds-fim/core";
 import * as vscode from "vscode";
 import type { CodebaseContext } from "./codebase-context.ts";
 import type { FeedbackTracker } from "./feedback.ts";
 import { redactSecrets } from "./redact.ts";
 import { isDebugContext, isEnabled, readFimConfig } from "./settings.ts";
 import type { ApiKeyStore } from "./secrets.ts";
-import type { FimStatusBar } from "./statusBar.ts";
+import { pauseReason, type FimStatusBar } from "./statusBar.ts";
 import type { TabLru } from "./tab-lru.ts";
 import type { UiHub } from "./ui-hub.ts";
-import { collectInput, isSensitivePath } from "./workspace.ts";
+import { collectInput } from "./workspace.ts";
 
 type StreamSession = {
-  uri: string;
+  document: vscode.TextDocument;
   version: number;
   offset: number;
-  controller: AbortController;
+  selected: string | undefined;
   accumulated: string;
-  finalText?: string;
-  done: boolean;
+  expires: number;
 };
 
 export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvider {
   private inflight: AbortController | undefined;
   private streamSession: StreamSession | undefined;
-  private streamRefreshScheduled = false;
   private streamRefreshTimer: NodeJS.Timeout | undefined;
   lastParts: ContextParts | undefined;
   lastCompletionTexts: string[] = [];
   lastLatencyMs: number | undefined;
-  lastUsage: { promptTokens?: number; completionTokens?: number; promptCacheHitTokens?: number; promptCacheMissTokens?: number } | undefined;
+  lastUsage:
+    | {
+        promptTokens?: number;
+        completionTokens?: number;
+        promptCacheHitTokens?: number;
+        promptCacheMissTokens?: number;
+      }
+    | undefined;
   lastCacheHit = false;
-  lastProviderCallAt = 0;
+  callCount = 0;
 
   constructor(
     private readonly engine: FimEngine,
@@ -43,271 +48,230 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     private readonly feedback?: FeedbackTracker,
   ) {}
 
+  cancel(): void {
+    this.inflight?.abort();
+    this.inflight = undefined;
+    this.streamSession = undefined;
+    clearTimeout(this.streamRefreshTimer);
+    this.streamRefreshTimer = undefined;
+    if (this.status.getKind() === "loading") {
+      this.status.set("idle");
+      this.hub.ping();
+    }
+  }
+
+  reset(): void {
+    this.cancel();
+    this.engine.clearCache();
+    this.lastParts = undefined;
+    this.lastCompletionTexts = [];
+    this.lastLatencyMs = undefined;
+    this.lastUsage = undefined;
+    this.lastCacheHit = false;
+    this.status.setMetrics("");
+  }
+
   async provideInlineCompletionItems(
     document: vscode.TextDocument,
     position: vscode.Position,
     context: vscode.InlineCompletionContext,
     token: vscode.CancellationToken,
   ): Promise<vscode.InlineCompletionItem[] | null> {
-    this.lastProviderCallAt = Date.now();
-    if (!isEnabled()) {
-      this.status.set("disabled");
+    const started = Date.now();
+    this.callCount++;
+    if (token.isCancellationRequested) return null;
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document !== document || !editor.selection.isEmpty || editor.selections.length > 1)
       return null;
-    }
-    if (!vscode.workspace.isTrusted) {
-      this.status.set("disabled", vscode.l10n.t("Trust this workspace to enable code completions"));
-      return null;
-    }
-    if (isSensitivePath(document.fileName) || document.languageId === "dotenv") {
-      this.status.set("disabled", vscode.l10n.t("Completions are disabled for sensitive files"));
-      return null;
-    }
-    if (vscode.window.activeTextEditor?.selections && vscode.window.activeTextEditor.selections.length > 1) {
-      return null;
-    }
-    if (!vscode.window.activeTextEditor?.selection.isEmpty) {
-      return null;
-    }
-
-    const apiKey = await this.keys.get();
-    if (!apiKey) {
-      this.status.set("nokey");
-      return null;
-    }
-
-    const config = readFimConfig();
-    const currentOffset = document.offsetAt(position);
-
-    // Single-candidate completions are streamed through the native inline UI by
-    // returning progressively longer snippets and re-triggering inline suggest.
-    if (config.maxCandidates <= 1 && config.streamingGhost) {
-      if (this.streamSession) {
-        const session = this.streamSession;
-        if (
-          session.uri === document.uri.toString() &&
-          session.version === document.version &&
-          session.offset === currentOffset
-        ) {
-          const range = context.selectedCompletionInfo
-            ? new vscode.Range(context.selectedCompletionInfo.range.start, position)
-            : new vscode.Range(position, position);
-          if (session.accumulated.length > 0) {
-            return [new vscode.InlineCompletionItem(session.accumulated, range)];
-          }
-          return null;
-        }
-        session.controller.abort();
-        this.streamSession = undefined;
-      }
-      return this.startStreaming(document, position, context, config, apiKey, token);
-    }
-
-    this.inflight?.abort();
-    const controller = new AbortController();
-    this.inflight = controller;
-    token.onCancellationRequested(() => controller.abort());
-    await wait(config.debounceMs, controller.signal);
-    if (controller.signal.aborted || token.isCancellationRequested) {
-      return null;
-    }
-
-    const selected = context.selectedCompletionInfo?.text;
-    const input = await collectInput(document, position, config, this.tabs, selected, this.codebase);
-    if (controller.signal.aborted || token.isCancellationRequested) {
-      return null;
-    }
-    this.status.set("loading");
-    this.hub.ping();
-
-    const baseRequest = {
-      input,
-      config,
-      apiKey,
-      signal: controller.signal,
-    };
-    const streamed: string[] = [];
-    const requestStartedAt = Date.now();
-    const results =
-      config.maxCandidates > 1
-        ? await this.engine.completeMany(baseRequest, config.maxCandidates)
-        : await this.engine.complete({
-            ...baseRequest,
-            onDelta: (delta) => {
-              streamed.push(delta);
-              if (isDebugContext()) {
-                this.output.append(delta);
-              }
-            },
-          });
-
-    if (this.inflight !== controller) {
-      return null;
-    }
-
-    const okResults = Array.isArray(results) ? results : results.ok ? [results] : [];
-    if (okResults.length === 0) {
-      const failure = Array.isArray(results) ? undefined : results;
-      if (failure && !failure.ok && (failure.reason === "aborted" || failure.reason === "skipped" || failure.reason === "empty")) {
-        this.status.setMetrics(`No suggestion: ${failure.message}`);
-        this.status.set(isEnabled() ? "idle" : "disabled");
-        this.hub.ping();
-        return null;
-      }
-      if (failure && !failure.ok) {
-        this.status.set("error", redactSecrets(failure.message.slice(0, 180)));
-        this.output.appendLine(`[${failure.reason}] ${redactSecrets(failure.message)}`);
-        this.hub.ping();
-        return null;
-      }
-      this.status.set("error", "No completions returned");
+    const reason = pauseReason(document);
+    const enabled = isEnabled();
+    if (!enabled || reason) {
+      this.cancel();
+      if (enabled) this.status.set("paused", reason);
+      else this.status.set("disabled");
       this.hub.ping();
       return null;
     }
 
-    const first = okResults[0]!;
-    this.lastParts = first.parts;
-    this.lastLatencyMs = Date.now() - requestStartedAt;
-    this.lastUsage = first.usage;
-    this.lastCacheHit = first.cacheHit;
-    const metrics = [
-      `latency ${this.lastLatencyMs}ms`,
-      `cache ${first.cacheHit}`,
-      first.usage ? `prompt ${first.usage.promptTokens} completion ${first.usage.completionTokens}` : "",
-    ].filter(Boolean).join(" · ");
-    this.status.setMetrics(metrics);
-    if (isDebugContext()) {
-      this.output.appendLine(
-        `prompt=${first.parts.prompt.length} suffix=${first.parts.suffix.length} extras=${first.parts.extrasChars} gap=${first.parts.gap} cache=${first.cacheHit} out=${first.text.length} candidates=${okResults.length} estTokens=${approxTokensForModel(first.parts.prompt.length, config.model)}`,
-      );
-      if (first.usage) {
-        this.output.appendLine(
-          `usage: prompt=${first.usage.promptTokens} completion=${first.usage.completionTokens} cacheHit=${first.usage.promptCacheHitTokens} cacheMiss=${first.usage.promptCacheMissTokens}`,
-        );
-      }
-      if (this.lastLatencyMs !== undefined) {
-        this.output.appendLine(`latency=${this.lastLatencyMs}ms`);
-      }
-      if (streamed.length > 0) {
-        this.output.appendLine(`streamed=${streamed.length} chunks`);
-      }
+    const config = readFimConfig();
+    const offset = document.offsetAt(position);
+    const version = document.version;
+    const selection = context.selectedCompletionInfo;
+    const selected = selection?.text;
+    const range = selection?.range ?? new vscode.Range(position, position);
+    const item = (text: string) => new vscode.InlineCompletionItem((selected ?? "") + text, range);
+    const stream = this.streamSession;
+    if (
+      stream &&
+      stream.document === document &&
+      stream.version === version &&
+      stream.offset === offset &&
+      stream.selected === selected &&
+      stream.expires > started
+    ) {
+      return stream.accumulated ? [item(stream.accumulated)] : null;
     }
-    this.status.set(isEnabled() ? "idle" : "disabled");
-    this.hub.ping();
 
-    // FIM completions are inserted at the cursor, not as a full-word replacement.
-    // An explicit empty range keeps mid-word suggestions (e.g. inside a function name) visible.
-    const range = context.selectedCompletionInfo
-      ? new vscode.Range(context.selectedCompletionInfo.range.start, position)
-      : new vscode.Range(position, position);
-
-    this.lastCompletionTexts = okResults.map((item) => item.text);
-    this.feedback?.recordShown(document.uri.toString(), this.lastCompletionTexts);
-
-    return okResults.map((item) => new vscode.InlineCompletionItem(item.text, range));
-  }
-
-  private async startStreaming(
-    document: vscode.TextDocument,
-    position: vscode.Position,
-    context: vscode.InlineCompletionContext,
-    config: ReturnType<typeof readFimConfig>,
-    apiKey: string,
-    token: vscode.CancellationToken,
-  ): Promise<vscode.InlineCompletionItem[] | null> {
-    this.inflight?.abort();
+    this.cancel();
     const controller = new AbortController();
     this.inflight = controller;
-    token.onCancellationRequested(() => controller.abort());
+    const signal = controller.signal;
+    const subscription = token.onCancellationRequested(() => controller.abort());
+    const stale = () => signal.aborted || document.version !== version || this.inflight !== controller;
+    try {
+      if (context.triggerKind === vscode.InlineCompletionTriggerKind.Automatic) await wait(config.debounceMs, signal);
+      if (stale()) return null;
+      const apiKey = await this.keys.get();
+      if (stale()) return null;
+      if (!apiKey) {
+        this.status.set("nokey");
+        return null;
+      }
+      const input = await collectInput(document, position, config, this.tabs, selected, this.codebase, signal);
+      if (selection) {
+        // VS Code replaces the whole selected IntelliSense range. The FIM prompt must
+        // include the selected item once, and the returned suggestion must extend it.
+        const start = input.cursorOffset - (offset - document.offsetAt(range.start));
+        const end = input.cursorOffset + document.offsetAt(range.end) - offset;
+        if (start < 0 || end < start || end > input.text.length) return null;
+        input.text = input.text.slice(0, start) + input.text.slice(end);
+        input.cursorOffset = start;
+      }
+      if (stale()) return null;
+      this.status.set("loading");
+      this.hub.ping();
+      const request: CompleteRequest = { input, config, apiKey, signal };
+      if (config.streamingGhost && config.maxCandidates === 1) {
+        const session = { document, version, offset, selected, accumulated: "", expires: Infinity };
+        this.streamSession = session;
+        const initial = await this.startStreaming(request, session, started);
+        return !stale() && initial ? [item(initial)] : null;
+      }
 
-    await wait(config.debounceMs, controller.signal);
-    if (controller.signal.aborted || token.isCancellationRequested) {
+      if (isDebugContext() && config.maxCandidates === 1) {
+        request.onDelta = (delta) => {
+          if (!stale()) this.output.append(redactSecrets(delta));
+        };
+      }
+      const result =
+        config.maxCandidates > 1
+          ? await this.engine.completeMany(request, config.maxCandidates)
+          : await this.engine.complete(request);
+      if (stale()) return null;
+      if (!Array.isArray(result) && !result.ok) {
+        this.failure(result.reason, result.message);
+        return null;
+      }
+      const items = Array.isArray(result) ? result : [result];
+      if (!items.length) {
+        this.failure("empty", "No suggestions");
+        return null;
+      }
+      this.record(document, items, started, selected);
+      return items.map((result) => item(result.text));
+    } catch (error) {
+      if (!stale()) this.failure("unknown", String(error));
       return null;
+    } finally {
+      subscription.dispose();
+      if (this.inflight === controller) {
+        if (stale()) this.cancel();
+        else if (!this.streamSession) this.inflight = undefined;
+      }
     }
-
-    const selected = context.selectedCompletionInfo?.text;
-    const input = await collectInput(document, position, config, this.tabs, selected, this.codebase);
-    if (controller.signal.aborted || token.isCancellationRequested) {
-      return null;
-    }
-    this.status.set("loading");
-    this.hub.ping();
-
-    const session: StreamSession = {
-      uri: document.uri.toString(),
-      version: document.version,
-      offset: document.offsetAt(position),
-      controller,
-      accumulated: "",
-      done: false,
-    };
-    this.streamSession = session;
-
-    const range = context.selectedCompletionInfo
-      ? new vscode.Range(context.selectedCompletionInfo.range.start, position)
-      : new vscode.Range(position, position);
-
-    const firstChunk = await new Promise<string | undefined>((resolve) => {
-      let settled = false;
-      const finish = (value?: string): void => {
-        if (!settled) {
-          settled = true;
-          resolve(value);
-        }
-      };
-      const timer = setTimeout(() => finish(undefined), 1500);
-
-      void this.engine
-        .complete({
-          input,
-          config,
-          apiKey,
-          signal: controller.signal,
-          onDelta: (delta) => {
-            session.accumulated += delta;
-            if (!settled) {
-              clearTimeout(timer);
-              settled = true;
-              resolve(session.accumulated);
-            }
-            this.scheduleStreamRefresh();
-          },
-        })
-        .then((result) => {
-          session.done = true;
-          clearTimeout(timer);
-          if (result.ok) {
-            session.finalText = result.text;
-            session.accumulated = result.text;
-            this.lastParts = result.parts;
-            finish(result.text);
-            this.scheduleStreamRefresh();
-          } else {
-            finish(undefined);
-          }
-          this.status.set(isEnabled() ? "idle" : "disabled");
-          this.hub.ping();
-        })
-        .catch(() => {
-          session.done = true;
-          clearTimeout(timer);
-          finish(undefined);
-        });
-    });
-
-    if (session !== this.streamSession || !firstChunk) {
-      return null;
-    }
-    this.lastCompletionTexts = [firstChunk];
-    return [new vscode.InlineCompletionItem(firstChunk, range)];
   }
 
-  private scheduleStreamRefresh(): void {
-    if (this.streamRefreshScheduled) {
-      return;
+  private failure(reason: string, detail: string): void {
+    const message = redactSecrets(detail.slice(0, 180));
+    if (["skipped", "empty", "aborted"].includes(reason)) {
+      this.status.setMetrics("No suggestion: " + message);
+      this.status.set("idle");
+    } else {
+      this.status.set("error", message);
+      this.output.appendLine("[" + reason + "] " + message);
     }
-    this.streamRefreshScheduled = true;
+    this.hub.ping();
+  }
+
+  private record(document: vscode.TextDocument, items: CompleteOk[], started: number, selected?: string): void {
+    const first = items[0]!;
+    this.lastParts = first.parts;
+    this.lastLatencyMs = Date.now() - started;
+    this.lastUsage = first.usage;
+    this.lastCacheHit = first.cacheHit;
+    this.lastCompletionTexts = items.map((item) => (selected ?? "") + item.text);
+    this.feedback?.recordShown(document.uri.toString(), this.lastCompletionTexts);
+    const metrics = [
+      "total " + this.lastLatencyMs + "ms",
+      "cache " + first.cacheHit,
+      first.usage ? "tokens " + first.usage.promptTokens + " / " + first.usage.completionTokens : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    if (isDebugContext()) this.output.appendLine(metrics + " · candidates " + items.length);
+    this.status.setMetrics(metrics);
+    this.status.set("idle");
+    this.hub.ping();
+  }
+
+  private startStreaming(
+    request: CompleteRequest,
+    session: StreamSession,
+    started: number,
+  ): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      const current = () =>
+        session === this.streamSession && !request.signal.aborted && session.document.version === session.version;
+      const abort = () => resolve(undefined);
+      request.signal.addEventListener("abort", abort, { once: true });
+      request.onDelta = (delta) => {
+        if (!current()) return;
+        session.accumulated += delta;
+        resolve(session.accumulated);
+        this.scheduleStreamRefresh(session);
+      };
+      void this.engine
+        .complete(request)
+        .then((result) => {
+          if (!current()) return;
+          if (!result.ok) {
+            this.streamSession = undefined;
+            this.failure(result.reason, result.message);
+            return;
+          }
+          const changed = session.accumulated && session.accumulated !== result.text;
+          session.accumulated = result.text;
+          session.expires = Date.now() + request.config.cacheTtlMs;
+          this.record(session.document, [result], started, session.selected);
+          resolve(result.text);
+          if (changed) this.scheduleStreamRefresh(session);
+        })
+        .catch((error) => {
+          if (current()) {
+            this.streamSession = undefined;
+            this.failure("unknown", String(error));
+          }
+        })
+        .finally(() => {
+          request.signal.removeEventListener("abort", abort);
+          resolve(undefined);
+        });
+    });
+  }
+
+  private scheduleStreamRefresh(session: StreamSession): void {
+    if (this.streamRefreshTimer) return;
     this.streamRefreshTimer = setTimeout(() => {
-      this.streamRefreshScheduled = false;
+      this.streamRefreshTimer = undefined;
+      const editor = vscode.window.activeTextEditor;
+      if (
+        session !== this.streamSession ||
+        editor?.document !== session.document ||
+        session.version !== session.document.version ||
+        session.expires <= Date.now() ||
+        session.document.offsetAt(editor.selection.active) !== session.offset
+      )
+        return;
       void vscode.commands.executeCommand("editor.action.inlineSuggest.trigger");
     }, 90);
   }

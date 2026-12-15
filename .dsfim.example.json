@@ -1,5 +1,5 @@
 {
-  "model": "deepseek-v4-flash",
+  "model": "deepseek-flash",
   "maxInputChars": 32000,
   "maxSuffixChars": 8000,
   "maxOutputTokens": 128,

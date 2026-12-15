@@ -17,6 +17,7 @@ const STATE_KEY = "dsFim.feedback";
 
 export class FeedbackTracker implements vscode.Disposable {
   private pending: Pending | undefined;
+  private flushTimer: NodeJS.Timeout | undefined;
   private stats: FeedbackStats = { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 };
   private readonly disposable: vscode.Disposable;
 
@@ -90,9 +91,17 @@ export class FeedbackTracker implements vscode.Disposable {
 
   dispose(): void {
     this.disposable.dispose();
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      void this.state.update(STATE_KEY, this.stats);
+    }
   }
 
   private persist(): void {
-    void this.state.update(STATE_KEY, this.stats);
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      void this.state.update(STATE_KEY, { ...this.stats });
+    }, 1000);
   }
 }

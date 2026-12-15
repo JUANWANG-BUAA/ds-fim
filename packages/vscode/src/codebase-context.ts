@@ -1,11 +1,12 @@
 import type { ExtraFile, FimConfig } from "@ds-fim/core";
 import * as vscode from "vscode";
-import { redactContextSecrets } from "./redact.ts";
+import { isSensitivePath, redactContextSecrets } from "./redact.ts";
 
 type IndexedFile = {
   uri: vscode.Uri;
   relative: string;
   dir: string;
+  folder: string;
   basename: string;
   ext: string;
 };
@@ -15,49 +16,17 @@ type ImportReference = {
   basename: string;
 };
 
-const CODE_GLOBS = [
-  "**/*.ts",
-  "**/*.tsx",
-  "**/*.js",
-  "**/*.jsx",
-  "**/*.mjs",
-  "**/*.cjs",
-  "**/*.py",
-  "**/*.go",
-  "**/*.rs",
-  "**/*.java",
-  "**/*.kt",
-  "**/*.cs",
-  "**/*.cpp",
-  "**/*.c",
-  "**/*.h",
-  "**/*.hpp",
-  "**/*.vue",
-  "**/*.svelte",
-  "**/*.php",
-  "**/*.rb",
-  "**/*.swift",
-];
+export const CODE_GLOB = "**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,rs,java,kt,cs,cpp,c,h,hpp,vue,svelte,php,rb,swift}";
 
 const MAX_INDEX_FILES = 500;
 const MAX_FILE_CHARS = 200_000;
 const INDEX_TTL_MS = 5 * 60 * 1000;
-const SENSITIVE_BASENAMES = new Set([
-  ".env",
-  ".env.local",
-  ".env.production",
-  "credentials.json",
-  "secrets.json",
-  "id_rsa",
-  "id_ed25519",
-]);
-
 function relativePath(uri: vscode.Uri): string {
   const folder = vscode.workspace.getWorkspaceFolder(uri);
   if (!folder) {
     return uri.fsPath;
   }
-  return uri.fsPath.slice(folder.uri.fsPath.length).replace(/^[/\\]/, "") || uri.fsPath;
+  return uri.fsPath.slice(folder.uri.fsPath.length).replaceAll("\\", "/").replace(/^\//, "") || uri.fsPath;
 }
 
 function basenameNoExt(name: string): string {
@@ -72,22 +41,22 @@ function extOf(name: string): string {
 
 function extractImports(text: string): ImportReference[] {
   const out = new Set<string>();
-  const patterns = [
-    /from\s+["']([^"']+)["']/g,
-    /import\s+["']([^"']+)["']/g,
-    /require\s*\(\s*["']([^"']+)["']\s*\)/g,
-  ];
+  const patterns = [/from\s+["']([^"']+)["']/g, /import\s+["']([^"']+)["']/g, /require\s*\(\s*["']([^"']+)["']\s*\)/g];
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
-      const value = match[1]?.split("/").pop()?.replace(/\.[^.]*$/, "");
-      if (value) {
+      const value = match[1];
+      if (value && value.length < 256 && out.size < 64) {
         out.add(value);
       }
     }
   }
   return [...out].map((raw) => ({
     raw,
-    basename: raw.split("/").pop()?.replace(/\.[^.]*$/, "") ?? raw,
+    basename:
+      raw
+        .split("/")
+        .pop()
+        ?.replace(/\.[^.]*$/, "") ?? raw,
   }));
 }
 
@@ -108,20 +77,28 @@ export class CodebaseContext {
   private indexedAt = 0;
   private readonly fileCache = new Map<string, { text: string; expiresAt: number }>();
   private readonly fileCacheTtlMs = 30_000;
-  private readonly relatedCache = new Map<string, { key: string; files: ExtraFile[]; expiresAt: number }>();
-  private readonly relatedCacheTtlMs = 3_000;
+  private indexing: Promise<void> | undefined;
+  private generation = 0;
   private readonly activity = new Map<string, number>();
 
   touch(uri: vscode.Uri | string, at = Date.now()): void {
     const key = typeof uri === "string" ? uri : uri.toString();
+    this.activity.delete(key);
     this.activity.set(key, at);
-    this.relatedCache.clear();
+    if (this.activity.size > 128) this.activity.delete(this.activity.keys().next().value!);
   }
 
-  invalidate(): void {
+  invalidate(uri?: vscode.Uri): void {
+    if (uri) {
+      this.fileCache.delete(uri.toString());
+      this.generation++;
+      return;
+    }
+    this.generation++;
     this.files = undefined;
+    this.indexing = undefined;
     this.fileCache.clear();
-    this.relatedCache.clear();
+    this.activity.clear();
   }
 
   async relatedFiles(
@@ -129,69 +106,76 @@ export class CodebaseContext {
     currentText: string,
     config: FimConfig,
     referenceUris: readonly vscode.Uri[] = [],
+    signal?: AbortSignal,
   ): Promise<ExtraFile[]> {
     if (config.maxCodebaseFiles <= 0 || config.codebaseBudgetChars <= 0) {
       return [];
     }
-    const referenceKey = referenceUris.map((uri) => uri.toString()).sort().join(",");
-    const cacheKey = `${currentUri.toString()}\0${currentText.length}\0${currentText.slice(-200)}\0${referenceKey}`;
-    const cached = this.relatedCache.get(currentUri.toString());
-    if (cached && cached.key === cacheKey && cached.expiresAt > Date.now()) {
-      return cached.files;
-    }
+    const folder = vscode.workspace.getWorkspaceFolder(currentUri)?.uri.fsPath;
+    if (!folder || signal?.aborted) return [];
     await this.ensureIndex();
-    if (!this.files) {
-      return [];
-    }
+    if (!this.files || signal?.aborted) return [];
 
     const current = this.files.find((item) => item.uri.toString() === currentUri.toString());
     const currentRelative = current?.relative ?? relativePath(currentUri);
     const currentDir = current?.dir ?? currentRelative.split("/").slice(0, -1).join("/");
     const currentBase = basenameNoExt(currentRelative.split("/").pop() ?? "");
     const currentExt = extOf(currentRelative.split("/").pop() ?? "");
-    const imports = extractImports(currentText);
+    const imports = extractImports(currentText.slice(0, 16_000));
+    const relativeImports = new Set<string>();
+    const packages = imports.filter((imp) => !imp.raw.startsWith("."));
+    for (const imp of imports) {
+      if (!imp.raw.startsWith(".")) continue;
+      const base = normalizePath(currentDir + "/" + imp.raw);
+      relativeImports.add(base);
+      for (const ext of ["ts", "tsx", "js", "jsx", "mjs", "cjs"]) {
+        relativeImports.add(base + "." + ext);
+        relativeImports.add(base + "/index." + ext);
+      }
+    }
     const identifiers = extractIdentifiers(currentText.slice(-4_000));
     const referenceKeys = new Set(referenceUris.map((uri) => uri.toString()));
 
     const scored = this.files
       .filter((item) => item.uri.toString() !== currentUri.toString())
-      .filter((item) => !isSensitivePath(item.relative))
+      .filter((item) => item.folder === folder)
       .map((item) => {
         let score = 0;
         if (referenceKeys.has(item.uri.toString())) score += 140;
-        if (this.recentScore(item.uri.toString()) > 0) score += this.recentScore(item.uri.toString());
+        score += this.recentScore(item.uri.toString());
         if (item.dir === currentDir) score += 50;
         const base = basenameNoExt(item.basename);
         if (base === currentBase) score += 30;
         if (item.ext === currentExt) score += 10;
         if (item.relative.includes(currentBase) || currentBase.includes(item.basename)) score += 5;
-        const sameWorkspace = item.relative.startsWith(currentRelative.split("/")[0] ?? "");
-        if (sameWorkspace && item.dir === currentDir) score += 5;
-        if (imports.some((imp) => matchesImport(item, currentDir, imp))) score += 90;
+        if (
+          relativeImports.has(item.relative) ||
+          packages.some((imp) => item.basename.includes(imp.basename) || item.relative.includes(imp.raw))
+        )
+          score += 90;
         if (identifiers.some((id) => item.basename.includes(id) || item.relative.includes(id))) score += 6;
         return { item, score };
       })
-        .sort((a, b) => b.score - a.score || a.item.relative.localeCompare(b.item.relative))
+      .sort((a, b) => b.score - a.score || a.item.relative.localeCompare(b.item.relative))
       .slice(0, config.maxCodebaseFiles * 3);
 
     const result: ExtraFile[] = [];
-    let budget = config.codebaseBudgetChars;
-    for (const { item } of scored) {
-      if (result.length >= config.maxCodebaseFiles || budget <= 0) {
-        break;
+    let budget = Math.min(config.codebaseBudgetChars, config.maxInputChars);
+    // Read in small batches and preserve ranking when requests finish out of order.
+    for (let i = 0; i < scored.length && budget > 0 && result.length < config.maxCodebaseFiles;) {
+      if (signal?.aborted) break;
+      const count = Math.min(3, config.maxCodebaseFiles - result.length);
+      const batch = scored.slice(i, i + count);
+      i += count;
+      const extras = await Promise.all(
+        batch.map(({ item }) => this.readFile(item, Math.min(config.maxExtraFileChars, budget))),
+      );
+      for (const extra of extras) {
+        if (!extra || budget <= 0) continue;
+        result.push({ ...extra, text: extra.text.slice(0, budget) });
+        budget -= extra.text.length + extra.filepath.length + 64;
       }
-      const extra = await this.readFile(item, budget);
-      if (!extra) {
-        continue;
-      }
-      result.push(extra);
-      budget -= extra.text.length + extra.filepath.length + 64;
     }
-    this.relatedCache.set(currentUri.toString(), {
-      key: cacheKey,
-      files: result,
-      expiresAt: Date.now() + this.relatedCacheTtlMs,
-    });
     return result;
   }
 
@@ -203,23 +187,39 @@ export class CodebaseContext {
   }
 
   private async ensureIndex(): Promise<void> {
-    if (this.files && Date.now() - this.indexedAt < INDEX_TTL_MS) {
-      return;
+    if (this.files && Date.now() - this.indexedAt < INDEX_TTL_MS) return;
+    if (this.indexing) return this.indexing;
+    const pending = this.buildIndex(this.generation);
+    this.indexing = pending;
+    try {
+      await pending;
+    } finally {
+      if (this.indexing === pending) this.indexing = undefined;
     }
-    const glob = `**/*.{${CODE_GLOBS.map((item) => item.slice(5)).join(",")}}`;
+  }
+
+  private async buildIndex(generation: number): Promise<void> {
     const found = await vscode.workspace.findFiles(
-      glob,
+      CODE_GLOB,
       "**/{node_modules,.git,dist,build,out,coverage,.next,.nuxt}/**",
       MAX_INDEX_FILES,
     );
+    if (generation !== this.generation) return;
     this.files = found
-      .filter((uri) => uri.scheme === "file")
+      .filter((uri) => uri.scheme === "file" && !isSensitivePath(uri.fsPath))
       .map((uri) => {
         const relative = relativePath(uri);
         const segments = relative.split("/");
         const basename = segments.pop() ?? "";
         const dir = segments.join("/");
-        return { uri, relative, dir, basename, ext: extOf(basename) };
+        return {
+          uri,
+          relative,
+          dir,
+          basename,
+          ext: extOf(basename),
+          folder: vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath ?? "",
+        };
       });
     this.indexedAt = Date.now();
   }
@@ -227,42 +227,30 @@ export class CodebaseContext {
   private async readFile(item: IndexedFile, budget: number): Promise<ExtraFile | undefined> {
     try {
       const key = item.uri.toString();
+      if (budget <= 0) return undefined;
       const cached = this.fileCache.get(key);
       let text: string;
       if (cached && cached.expiresAt > Date.now()) {
         text = cached.text;
       } else {
+        const generation = this.generation;
+        if ((await vscode.workspace.fs.stat(item.uri)).size > MAX_FILE_CHARS * 4) return undefined;
         const bytes = await vscode.workspace.fs.readFile(item.uri);
-        text = new TextDecoder().decode(bytes);
-        if (text.length <= MAX_FILE_CHARS) {
-          this.fileCache.set(key, { text, expiresAt: Date.now() + this.fileCacheTtlMs });
-        }
+        if (generation !== this.generation || bytes.length > MAX_FILE_CHARS * 4) return undefined;
+        // Decode a bounded prefix so cached strings never retain the entire source file.
+        text = new TextDecoder().decode(bytes.subarray(0, 80_000)).slice(0, 20_000);
+        if (!text || text.includes("\0")) return undefined;
+        this.fileCache.delete(key);
+        if (this.fileCache.size >= 24) this.fileCache.delete(this.fileCache.keys().next().value!);
+        this.fileCache.set(key, { text, expiresAt: Date.now() + this.fileCacheTtlMs });
       }
-      if (!text || text.length > MAX_FILE_CHARS || isSensitivePath(item.relative)) {
-        return undefined;
-      }
-      const limited = redactContextSecrets(text.slice(0, Math.min(budget, text.length)));
+      const limited = redactContextSecrets(text.slice(0, budget));
       const languageId = languageIdFromPath(item.relative);
       return { filepath: item.relative, languageId, text: limited };
     } catch {
       return undefined;
     }
   }
-}
-
-function matchesImport(item: IndexedFile, currentDir: string, reference: ImportReference): boolean {
-  const raw = reference.raw;
-  if (raw.startsWith(".")) {
-    const base = normalizePath(`${currentDir}/${raw}`);
-    const candidates = new Set([
-      base,
-      `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.jsx`,
-      `${base}.mjs`, `${base}.cjs`, `${base}/index.ts`, `${base}/index.tsx`,
-      `${base}/index.js`, `${base}/index.jsx`,
-    ]);
-    return candidates.has(normalizePath(item.relative));
-  }
-  return item.basename.includes(reference.basename) || item.relative.includes(raw);
 }
 
 function normalizePath(value: string): string {
@@ -273,16 +261,6 @@ function normalizePath(value: string): string {
     else parts.push(part);
   }
   return parts.join("/");
-}
-
-function isSensitivePath(path: string): boolean {
-  const normalized = path.replaceAll("\\", "/").toLowerCase();
-  const basename = normalized.split("/").pop() ?? normalized;
-  return SENSITIVE_BASENAMES.has(basename) ||
-    basename.startsWith(".env.") ||
-    basename.endsWith(".pem") ||
-    basename.endsWith(".key") ||
-    basename.endsWith(".p12");
 }
 
 function languageIdFromPath(path: string): string {

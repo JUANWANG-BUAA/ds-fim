@@ -7,7 +7,7 @@ node_modules/**
 ../**
 !media/**
 !l10n/**
-!dist/**
+!dist/extension.js
 !package.nls.json
 !package.nls.zh-cn.json
 !README.md

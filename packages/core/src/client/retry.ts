@@ -12,19 +12,20 @@ export async function fetchWithRetry(
 ): Promise<Response> {
   let attempt = 0;
   while (true) {
+    signal?.throwIfAborted();
     try {
       const response = await fetchImpl(url, init);
       const retriable = response.status === 429 || response.status >= 500;
       if (!retriable || attempt >= maxRetries) {
         return response;
       }
-      await wait(retryDelayMs * 2 ** attempt, signal ?? new AbortController().signal);
+      await response.body?.cancel().catch(() => undefined);
     } catch (error) {
       if (attempt >= maxRetries || signal?.aborted) {
         throw error;
       }
-      await wait(retryDelayMs * 2 ** attempt, signal ?? new AbortController().signal);
     }
+    await wait(retryDelayMs * 2 ** attempt, signal ?? new AbortController().signal);
     attempt += 1;
   }
 }

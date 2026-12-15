@@ -1,3 +1,4 @@
+export { lineCommentPrefix } from "./context/comment.ts";
 export { assembleContext } from "./context/assemble.ts";
 export { createFimClient, defaultApiBaseForProvider } from "./client/factory.ts";
 export { DeepSeekFimClient } from "./client/deepseek.ts";

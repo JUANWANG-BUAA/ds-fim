@@ -1,6 +1,7 @@
 const esbuild = require("esbuild");
 
 const watch = process.argv.includes("--watch");
+const release = process.argv.includes("--release");
 
 async function main() {
   const ctx = await esbuild.context({
@@ -11,7 +12,8 @@ async function main() {
     format: "cjs",
     platform: "node",
     target: "node20",
-    sourcemap: true,
+    minify: release,
+    sourcemap: !release,
     sourcesContent: false,
     logLevel: "info",
   });

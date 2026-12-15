@@ -1,22 +1,40 @@
-import type { FimContextMode, FimModelAlias, FimProviderId } from "@ds-fim/core";
+import type { FimContextMode, FimProviderId } from "@ds-fim/core";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import type { FeedbackStats, FeedbackTracker } from "./feedback.ts";
 import { COMMAND } from "./ids.ts";
 import type { ApiKeyStore } from "./secrets.ts";
-import { isEnabled, readFimConfig, readModelAlias, readProvider, updateEnable, updateModelAlias, updateSettings } from "./settings.ts";
+import {
+  isEnabled,
+  getProjectModel,
+  projectControlledFields,
+  readFimConfig,
+  updateEnable,
+  updateSettings,
+} from "./settings.ts";
 import type { DsFimCompletionProvider } from "./provider.ts";
 import { type FimStatusBar, type StatusKind } from "./statusBar.ts";
 
 export const SIDEBAR_VIEW_ID = "dsFim.sidebar";
-const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([COMMAND.setApiKey, COMMAND.openSettings, COMMAND.showContext]);
+const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([
+  COMMAND.testApiKey,
+  COMMAND.selectModel,
+  COMMAND.setApiKey,
+  COMMAND.openSettings,
+  COMMAND.showContext,
+]);
 const CONTEXT_MODES = new Set<FimContextMode>(["fast", "balanced", "rich", "custom"]);
 
 export type SidebarSnapshot = {
   enabled: boolean;
-  model: FimModelAlias;
+  model: string;
   provider: FimProviderId;
   hasKey: boolean;
+  envKey: boolean;
+  projectModel?: string | undefined;
+  locked: readonly string[];
+  latency: number | null;
+  cacheHit: boolean;
   status: StatusKind;
   statusLabel: string;
   error: string;
@@ -49,11 +67,19 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    this.htmlInitialized = false;
+    webviewView.onDidDispose(() => {
+      if (this.view === webviewView) this.view = undefined;
+    });
     webviewView.webview.options = { enableScripts: true };
     webviewView.webview.onDidReceiveMessage((message: unknown) => {
-      void this.onMessage(message);
+      void this.onMessage(message).catch((error: unknown) => {
+        void vscode.window.showErrorMessage(String(error));
+        void this.refresh();
+      });
     });
     webviewView.onDidChangeVisibility(() => {
+      if (!webviewView.visible) this.htmlInitialized = false;
       if (webviewView.visible) {
         void this.refresh();
       }
@@ -62,10 +88,12 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
   }
 
   async refresh(): Promise<void> {
-    if (!this.view) {
+    const view = this.view;
+    if (!view?.visible) {
       return;
     }
     const snapshot = await this.snapshot();
+    if (view !== this.view || !view.visible) return;
     if (!this.htmlInitialized) {
       const nonce = randomBytes(16).toString("hex");
       this.view.webview.html = renderSidebar(this.view.webview, nonce, snapshot);
@@ -81,11 +109,16 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
     const config = readFimConfig();
     return {
       enabled: isEnabled(),
-      model: readModelAlias(),
-      provider: readProvider(),
+      model: config.model,
+      provider: config.provider,
       hasKey: Boolean(await this.keys.get()),
+      envKey: this.keys.usesEnvironment(),
+      projectModel: getProjectModel(),
+      locked: projectControlledFields(),
+      latency: this.completion.lastLatencyMs ?? null,
+      cacheHit: this.completion.lastCacheHit,
       status: kind,
-      statusLabel: statusLabel(kind),
+      statusLabel: kind === "paused" ? this.status.getLastError() : statusLabel(kind),
       error: kind === "error" ? this.status.getLastError() : "",
       context: parts
         ? {
@@ -98,13 +131,13 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
       feedback: this.feedback?.getStats() ?? { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 },
       maxOutputTokens: config.maxOutputTokens,
       maxCandidates: config.maxCandidates,
-      includeCodebase: config.includeCodebase,
+      includeCodebase: config.includeCodebase && config.maxCodebaseFiles > 0 && config.codebaseBudgetChars > 0,
       maxInputChars: config.maxInputChars,
       maxSuffixChars: config.maxSuffixChars,
       temperature: config.temperature,
       timeoutMs: config.timeoutMs,
       maxExtraFiles: config.maxExtraFiles,
-      includeOpenTabs: config.includeOpenTabs,
+      includeOpenTabs: config.includeOpenTabs && config.maxExtraFiles > 0,
       enableInMarkup: config.enableInMarkup,
       streamingGhost: config.streamingGhost,
       contextMode: config.contextMode,
@@ -115,25 +148,9 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
     if (!message || typeof message !== "object" || !("type" in message)) {
       return;
     }
-    const body = message as { type: string; value?: boolean | number | string; alias?: FimModelAlias; command?: string; key?: string };
+    const body = message as { type: string; value?: boolean | number | string; command?: string; key?: string };
     if (body.type === "setEnable" && typeof body.value === "boolean") {
       await updateEnable(body.value);
-      return;
-    }
-    if (body.type === "setModel" && (body.alias === "flash" || body.alias === "pro")) {
-      await updateModelAlias(body.alias);
-      return;
-    }
-    if (body.type === "setOutput" && typeof body.value === "number") {
-      await updateSettings({ maxOutputTokens: body.value });
-      return;
-    }
-    if (body.type === "setCandidates" && typeof body.value === "number") {
-      await updateSettings({ maxCandidates: body.value });
-      return;
-    }
-    if (body.type === "setIncludeCodebase" && typeof body.value === "boolean") {
-      await updateSettings({ includeCodebase: body.value });
       return;
     }
     if (
@@ -141,7 +158,12 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
       typeof body.key === "string" &&
       (typeof body.value === "number" || typeof body.value === "boolean" || typeof body.value === "string")
     ) {
-      if (body.key === "contextMode" && typeof body.value === "string" && CONTEXT_MODES.has(body.value as FimContextMode)) {
+      if (projectControlledFields().includes(body.key)) return;
+      if (
+        body.key === "contextMode" &&
+        typeof body.value === "string" &&
+        CONTEXT_MODES.has(body.value as FimContextMode)
+      ) {
         await updateSettings({ contextMode: body.value });
       } else if (body.key !== "contextMode" && typeof body.value !== "string") {
         await updateSettings({ [body.key]: body.value });
@@ -170,569 +192,193 @@ function statusLabel(kind: StatusKind): string {
 }
 
 function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
 function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSnapshot): string {
-  const s = {
-    enable: vscode.l10n.t("Enable completions"),
-    model: vscode.l10n.t("Model"),
-    output: vscode.l10n.t("Output tokens"),
-    candidates: vscode.l10n.t("Candidates"),
-    inputChars: vscode.l10n.t("Input chars"),
-    suffixChars: vscode.l10n.t("Suffix chars"),
-    temperature: vscode.l10n.t("Temperature"),
-    timeout: vscode.l10n.t("Timeout (ms)"),
-    extraFiles: vscode.l10n.t("Extra files"),
-    includeOpenTabs: vscode.l10n.t("Include open tabs"),
-    includeCodebase: vscode.l10n.t("Include codebase context"),
-    enableInMarkup: vscode.l10n.t("Enable in markup"),
-    streamingGhost: vscode.l10n.t("Streaming ghost (experimental)"),
-    contextMode: vscode.l10n.t("Context mode"),
-    settingsTitle: vscode.l10n.t("Settings"),
-    flash: "Flash",
-    pro: "Pro",
-    keyMissing: vscode.l10n.t("API key is not set"),
-    keyReady: vscode.l10n.t("API key is stored in the OS keychain"),
-    setKey: vscode.l10n.t("Set API Key"),
-    updateKey: vscode.l10n.t("Update API Key"),
-    settings: vscode.l10n.t("Open Settings"),
-    context: vscode.l10n.t("Show Last Context"),
-    last: vscode.l10n.t("Last request"),
-    none: vscode.l10n.t("No completion has run in this session."),
-    hint: vscode.l10n.t("Tab ghost text only. Tune budgets in Settings — this panel does not duplicate them."),
+  const tr = (label: string) => escapeHtml(vscode.l10n.t(label));
+  const numbers = [
+    ["maxOutputTokens", "Output tokens", 16, 4096],
+    ["maxCandidates", "Candidates", 1, 5],
+    ["maxInputChars", "Input chars", 2000, 200000],
+    ["maxSuffixChars", "Suffix chars", 0, 50000],
+    ["maxExtraFiles", "Extra files", 0, 8],
+    ["timeoutMs", "Timeout (ms)", 500, 120000],
+    ["temperature", "Temperature", 0, 2],
+  ] as const;
+  const checks = [
+    ["includeOpenTabs", "Include open tabs"],
+    ["includeCodebase", "Include codebase context"],
+    ["enableInMarkup", "Enable in markup"],
+    ["streamingGhost", "Streaming ghost (experimental)"],
+  ] as const;
+  const text = {
+    current: vscode.l10n.t("Only the current file"),
+    balanced: vscode.l10n.t("Current file and recent tabs"),
+    rich: vscode.l10n.t("Current file, recent tabs and related workspace files"),
+    files: vscode.l10n.t("Current file and related workspace files"),
+    key: vscode.l10n.t("Set API Key"),
+    update: vscode.l10n.t("Update API Key"),
+    env: vscode.l10n.t("Using DEEPSEEK_API_KEY"),
+    project: vscode.l10n.t("Project default"),
+    cached: vscode.l10n.t("Cache hit"),
+    rate: vscode.l10n.t("Estimated acceptance"),
+    shown: vscode.l10n.t("Suggestions"),
   };
-
-  return `<!DOCTYPE html>
-<html lang="en">
+  const json = (data: unknown) => JSON.stringify(data).replaceAll("<", "\\u003c");
+  return `<!doctype html>
+<html lang="${escapeHtml(vscode.env?.language ?? "en")}">
 <head>
-  <meta charset="UTF-8" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
-    :root {
-      color-scheme: light dark;
-      --ink-bg: #0f1419;
-      --ink-panel: #1a1f26;
-      --ink-panel-soft: #242a32;
-      --ink-line: #3a414a;
-      --ink-line-strong: #4e5661;
-      --ink-text: #e8e8e8;
-      --ink-text-soft: #b8b8b8;
-      --ink-text-faint: #787878;
-      --ink-accent: #8899a6;
-      --ink-accent-strong: #9caab5;
-      --signal-ok: #7e9a79;
-      --signal-warn: #c59d57;
-      --signal-danger: #b96d5c;
-    }
-    body {
-      margin: 0;
-      padding: 14px 12px 18px;
-      color: var(--ink-text, var(--vscode-foreground));
-      font-family: var(--vscode-font-family);
-      font-size: var(--vscode-font-size);
-      line-height: 1.45;
-      background:
-        radial-gradient(circle at top right, rgba(136, 153, 166, 0.09), transparent 30%),
-        linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px),
-        var(--ink-bg, var(--vscode-sideBar-background));
-      background-size: auto, 26px 26px, 26px 26px, auto;
-    }
-    h1 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-      letter-spacing: -0.01em;
-      color: var(--ink-text);
-    }
-    .masthead {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      margin: 0 2px 14px;
-    }
-    .eyebrow, .card-title, .metric-label {
-      color: var(--ink-text-faint, var(--vscode-descriptionForeground));
-      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
-      font-size: 9px;
-      font-weight: 600;
-      letter-spacing: 0.12em;
-      text-transform: uppercase;
-    }
-    .eyebrow {
-      margin-bottom: 4px;
-    }
-    .masthead-mark {
-      display: grid;
-      place-items: center;
-      width: 30px;
-      height: 30px;
-      border: 1px solid var(--ink-line-strong);
-      border-radius: 7px;
-      color: var(--ink-accent-strong);
-      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
-      font-size: 14px;
-      font-weight: 700;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
-    }
-    .card {
-      margin-bottom: 10px;
-      padding: 12px;
-      border: 1px solid var(--ink-line, var(--vscode-widget-border, var(--vscode-panel-border)));
-      border-radius: 8px;
-      background: var(--ink-panel, var(--vscode-sideBar-background));
-      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
-    }
-    .card.hero {
-      border-color: var(--ink-line-strong);
-      background: var(--ink-panel-soft);
-    }
-    .status-top, .model-line, .metric-grid {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .status-top {
-      margin-bottom: 9px;
-    }
-    .signal {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--signal-ok);
-      box-shadow: 0 0 0 3px rgba(126, 154, 121, 0.14);
-    }
-    .signal.loading { background: var(--ink-accent-strong); box-shadow: 0 0 0 3px rgba(156,170,181,0.14); }
-    .signal.error { background: var(--signal-danger); box-shadow: 0 0 0 3px rgba(185,109,92,0.14); }
-    .signal.disabled, .signal.nokey { background: var(--signal-warn); box-shadow: 0 0 0 3px rgba(197,157,87,0.14); }
-    .status {
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--ink-text);
-    }
-    .card-title {
-      color: var(--vscode-descriptionForeground);
-      margin-bottom: 10px;
-    }
-    .field {
-      margin-bottom: 8px;
-    }
-    .field label {
-      display: block;
-      font-size: 12px;
-      color: var(--ink-text-soft, var(--vscode-descriptionForeground));
-      margin-bottom: 3px;
-    }
-    .field input[type="number"],
-    .field select {
-      width: 100%;
-      box-sizing: border-box;
-      padding: 4px 6px;
-      border: 1px solid var(--ink-line, var(--vscode-input-border, var(--vscode-widget-border)));
-      border-radius: 5px;
-      background: var(--ink-panel-soft, var(--vscode-input-background));
-      color: var(--ink-text, var(--vscode-input-foreground));
-      font: inherit;
-      outline: none;
-    }
-    .field input[type="number"]:focus,
-    .field select:focus,
-    button:focus-visible,
-    input[type="checkbox"]:focus-visible,
-    input[type="range"]:focus-visible {
-      border-color: var(--ink-accent-strong);
-      outline: 2px solid rgba(156,170,181,0.3);
-      outline-offset: 1px;
-    }
-    .range-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-    }
-    .range-row input[type="range"] {
-      flex: 1;
-    }
-    .range-row span {
-      min-width: 28px;
-      text-align: right;
-      font-size: 12px;
-      color: var(--ink-text-faint, var(--vscode-descriptionForeground));
-    }
-    .checks {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      margin-top: 6px;
-    }
-    .checks label {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      cursor: pointer;
-    }
-    .status {
-      font-weight: 600;
-    }
-    .muted, .hint {
-      color: var(--ink-text-soft, var(--vscode-descriptionForeground));
-      font-size: 12px;
-    }
-    .error {
-      margin-top: 6px;
-      color: var(--vscode-errorForeground);
-      word-break: break-word;
-    }
-    label.row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      cursor: pointer;
-    }
-    .seg {
-      display: flex;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    button {
-      flex: 1;
-      padding: 4px 10px;
-      border: 1px solid var(--ink-line, var(--vscode-button-border, transparent));
-      border-radius: 5px;
-      background: var(--ink-panel-soft, var(--vscode-button-secondaryBackground));
-      color: var(--ink-text-soft, var(--vscode-button-secondaryForeground));
-      font: inherit;
-      cursor: pointer;
-      transition: transform 140ms ease, border-color 140ms ease, background 140ms ease;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
-    }
-    button:hover {
-      background: var(--vscode-button-secondaryHoverBackground, var(--ink-panel));
-      border-color: var(--ink-line-strong);
-      transform: translateY(-1px);
-    }
-    button:active {
-      transform: translateY(1px) scale(0.985);
-    }
-    button.primary {
-      background: var(--ink-accent);
-      color: #101419;
-      border-color: var(--ink-accent);
-    }
-    button.primary:hover {
-      background: var(--ink-accent-strong);
-    }
-    button.active {
-      outline: 1px solid var(--ink-accent-strong);
-      box-shadow: inset 0 0 0 1px rgba(16,20,25,0.25);
-    }
-    .stack {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .stack button {
-      flex: none;
-      width: 100%;
-      text-align: left;
-    }
-    ul.stats {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 7px;
-      margin: 0;
-      padding: 0;
-      list-style: none;
-    }
-    ul.stats li {
-      padding: 7px 8px;
-      border: 1px solid var(--ink-line);
-      border-radius: 5px;
-      background: var(--ink-panel-soft);
-      color: var(--ink-text-soft);
-      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
-      font-size: 10px;
-    }
-    .metric-grid {
-      align-items: stretch;
-      margin-top: 10px;
-    }
-    .metric {
-      flex: 1;
-      min-width: 0;
-      padding-top: 8px;
-      border-top: 1px solid var(--ink-line);
-    }
-    .metric-value {
-      display: block;
-      margin-top: 2px;
-      color: var(--ink-text);
-      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
-      font-size: 12px;
-    }
-    .model-line strong {
-      color: var(--ink-text);
-      font-size: 13px;
-    }
-    .model-line .muted {
-      font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
-      font-size: 10px;
-    }
+    * { box-sizing: border-box }
+    body { margin:0; padding:0 14px 16px; color:var(--vscode-foreground); background:var(--vscode-sideBar-background);
+      font:var(--vscode-font-size,13px)/1.5 var(--vscode-font-family,sans-serif); overflow-wrap:anywhere; }
+    section, details { padding:12px 0; border-bottom:1px solid var(--vscode-sideBarSectionHeader-border,var(--vscode-widget-border,transparent)); }
+    .row { display:flex; align-items:center; gap:8px; justify-content:space-between; flex-wrap:wrap }
+    label, summary, button, select, input[type=checkbox] { cursor:pointer }
+    summary { font-weight:600; color:var(--vscode-sideBarSectionHeader-foreground) }
+    .caption, p, small { color:var(--vscode-descriptionForeground); font-size:0.93em; margin:4px 0 0; }
+    .label {display:block; margin:12px 0 5px; font-weight:600}
+    .row label, .check { display:flex; align-items:center; gap:6px }
+    .row strong { font-weight:600 }
+    input,button,select { font:inherit; border:1px solid var(--vscode-input-border, transparent); border-radius:3px; margin:0;
+      color:var(--vscode-input-foreground); background:var(--vscode-input-background); padding:4px 6px; min-width:0 }
+    input[type=checkbox] {accent-color:var(--vscode-focusBorder)}
+    select,button {width:100%}
+    button { color:var(--vscode-button-secondaryForeground); background:var(--vscode-button-secondaryBackground); border-color:var(--vscode-button-border, transparent) }
+    button:hover {background:var(--vscode-button-secondaryHoverBackground)}
+    button.primary {color:var(--vscode-button-foreground); background:var(--vscode-button-background)}
+    button.primary:hover {background:var(--vscode-button-hoverBackground)}
+    :focus-visible { outline:1px solid var(--vscode-focusBorder); outline-offset:2px }
+    :disabled {opacity:.55;cursor:default}
+    #chooseModel {display:flex; align-items:center; justify-content:space-between; gap:8px; text-align:left; padding:6px 9px; margin-top:6px;}
+    #activeModel,output {font-family:var(--vscode-editor-font-family,monospace);font-size:.95em}
+    #statusText::before {content:""; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%;background:var(--vscode-descriptionForeground)}
+    #statusText.idle::before {background:var(--vscode-testing-iconPassed,#65b779)}
+    #statusText.loading::before {background:var(--vscode-progressBar-background)}
+    #statusText.error::before {background:var(--vscode-errorForeground)}
+    #statusError {color:var(--vscode-errorForeground)}
+    .actions {display:flex;gap:6px; margin-top:9px; flex-wrap:wrap}
+    .actions button {flex:1 1 78px}
+    .field {display:grid;grid-template-columns:minmax(0,1fr) minmax(65px,38%);align-items:center;gap:6px;margin:8px 0}
+    .check {margin-top:8px}
+    p:empty, [hidden] {display:none!important}
+    .stats {display:grid;grid-template-columns:1fr auto;gap:5px;margin:9px 0}
+    output {text-align:right}
+    #settings {margin-top:12px}
   </style>
 </head>
 <body>
-  <header class="masthead">
-    <div><div class="eyebrow">FIM / CONTROL ROOM</div><h1>DeepSeek FIM</h1></div>
-    <div class="masthead-mark" aria-hidden="true">⌁</div>
-  </header>
-  <section class="card hero">
-    <div class="status-top"><span class="eyebrow">Live status</span><span id="signal" class="signal" aria-hidden="true"></span></div>
-    <div class="status" id="statusText">${escapeHtml(state.statusLabel)}</div>
-    <div class="metric-grid">
-      <div class="metric"><span class="metric-label">Prompt</span><span id="metricPrompt" class="metric-value">—</span></div>
-      <div class="metric"><span class="metric-label">Suffix</span><span id="metricSuffix" class="metric-value">—</span></div>
-      <div class="metric"><span class="metric-label">Extras</span><span id="metricExtras" class="metric-value">—</span></div>
+  <section>
+    <div class="row">
+      <strong id="statusText" role="status"></strong>
+      <label><input id="enable" type="checkbox">${tr("Enable completions")}</label>
     </div>
-    <div class="error" id="statusError">${state.error ? escapeHtml(state.error) : ""}</div>
-    <p class="hint">${escapeHtml(s.hint)}</p>
+    <p id="statusError" role="alert"></p>
+    <div class="actions">
+      <button id="key" data-command="${COMMAND.setApiKey}"></button>
+      <button id="test" data-command="${COMMAND.testApiKey}">${tr("Test connection")}</button>
+    </div>
+    <p id="keySource"></p>
   </section>
-  <section class="card">
-    <label class="row">
-      <input id="enable" type="checkbox" ${state.enabled ? "checked" : ""} />
-      ${escapeHtml(s.enable)}
-    </label>
-    <div class="muted" style="margin-top:10px">${escapeHtml(s.model)}</div>
-    <div class="muted" id="providerLabel">${escapeHtml(state.provider === "openai-compatible" ? "OpenAI-compatible" : "DeepSeek")}</div>
-    <div class="seg">
-      <button id="flash" class="${state.model === "flash" ? "primary active" : ""}" type="button">${escapeHtml(s.flash)}</button>
-      <button id="pro" class="${state.model === "pro" ? "primary active" : ""}" type="button">${escapeHtml(s.pro)}</button>
-    </div>
+  <section>
+    <div class="row"><strong>${tr("Model")}</strong><span class="caption" id="providerLabel"></span></div>
+    <button id="chooseModel" data-command="${COMMAND.selectModel}"><span id="activeModel"></span><span>${tr("Change…")}</span></button>
+    <p id="projectModel"></p>
+    <label class="label" for="contextMode">${tr("Context mode")}</label>
+    <select id="contextMode" data-setting="contextMode" aria-describedby="scope">
+      <option value="fast">${tr("Fast")}</option><option value="balanced">${tr("Balanced")}</option>
+      <option value="rich">${tr("Rich")}</option><option value="custom">${tr("Custom")}</option>
+    </select>
+    <p id="scope"></p>
   </section>
-  <section class="card">
-    <div class="card-title">${escapeHtml(s.settingsTitle)}</div>
-    <div class="field">
-      <label>${escapeHtml(s.contextMode)}</label>
-      <select id="contextMode">
-        <option value="fast">Fast</option>
-        <option value="balanced">Balanced</option>
-        <option value="rich">Rich</option>
-        <option value="custom">Custom</option>
-      </select>
+  <details id="advanced">
+    <summary>${tr("Advanced settings")}</summary>
+    <p id="presetHint">${tr("Editing context limits switches to Custom.")}</p>
+    ${numbers.map(([key, label, min, max]) => `<label class="field">${tr(label)}<input type="number" data-setting="${key}" min="${min}" max="${max}" step="${key === "temperature" ? "any" : 1}" required></label>`).join("")}
+    ${checks.map(([key, label]) => `<label class="check"><input type="checkbox" data-setting="${key}">${tr(label)}</label>`).join("")}
+    <p id="streamHint">${tr("Streaming requires one candidate. More candidates can increase API costs.")}</p>
+    <p id="lockedHint">${tr("Some values are set by .dsfim.json. Edit that file to change them.")}</p>
+  </details>
+  <details id="diagnostics">
+    <summary>${tr("Last completion and feedback")}</summary>
+    <p id="empty">${tr("No completion has run in this session.")}</p>
+    <div class="stats" id="metrics">
+      <span>${tr("Total time")}</span><output id="elapsed"></output>
+      <span>${tr("Prompt chars")}</span><output id="prompt"></output>
+      <span>${tr("Suffix chars")}</span><output id="suffix"></output>
+      <span>${tr("Extra context chars")}</span><output id="extras"></output>
     </div>
-    <div class="field">
-      <label>${escapeHtml(s.output)}</label>
-      <select id="output">
-        <option value="64">64</option>
-        <option value="128">128</option>
-        <option value="256">256</option>
-        <option value="512">512</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.candidates)}</label>
-      <select id="candidates">
-        <option value="1">1</option>
-        <option value="2">2</option>
-        <option value="3">3</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.inputChars)}</label>
-      <input id="maxInput" type="number" min="2000" max="200000" step="1000" value="${state.maxInputChars}" />
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.suffixChars)}</label>
-      <input id="maxSuffix" type="number" min="0" max="50000" step="500" value="${state.maxSuffixChars}" />
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.temperature)}</label>
-      <div class="range-row">
-        <input id="temperature" type="range" min="0" max="2" step="0.1" value="${state.temperature}" />
-        <span id="tempValue">${state.temperature}</span>
-      </div>
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.timeout)}</label>
-      <select id="timeout">
-        <option value="3000">3000</option>
-        <option value="8000">8000</option>
-        <option value="15000">15000</option>
-        <option value="30000">30000</option>
-      </select>
-    </div>
-    <div class="field">
-      <label>${escapeHtml(s.extraFiles)}</label>
-      <select id="extraFiles">
-        <option value="0">0</option>
-        <option value="1">1</option>
-        <option value="2">2</option>
-        <option value="3">3</option>
-        <option value="5">5</option>
-      </select>
-    </div>
-    <div class="checks">
-      <label><input id="openTabs" type="checkbox" ${state.includeOpenTabs ? "checked" : ""} /> ${escapeHtml(s.includeOpenTabs)}</label>
-      <label><input id="codebase" type="checkbox" ${state.includeCodebase ? "checked" : ""} /> ${escapeHtml(s.includeCodebase)}</label>
-      <label><input id="markup" type="checkbox" ${state.enableInMarkup ? "checked" : ""} /> ${escapeHtml(s.enableInMarkup)}</label>
-      <label><input id="streaming" type="checkbox" ${state.streamingGhost ? "checked" : ""} /> ${escapeHtml(s.streamingGhost)}</label>
-    </div>
-  </section>
-  <section class="card">
-    <div id="keyStatus">${escapeHtml(state.hasKey ? s.keyReady : s.keyMissing)}</div>
-    <div class="stack" style="margin-top:8px">
-      <button id="key" class="primary" type="button">${escapeHtml(state.hasKey ? s.updateKey : s.setKey)}</button>
-      <button id="settings" type="button">${escapeHtml(s.settings)}</button>
-      <button id="context" type="button">${escapeHtml(s.context)}</button>
-    </div>
-  </section>
-  <section class="card">
-    <div class="status">${escapeHtml(s.last)}</div>
-    <div id="statsBlock">
-      ${
-        state.context
-          ? `<ul class="stats">
-              <li>prompt ${state.context.prompt}</li>
-              <li>suffix ${state.context.suffix}</li>
-              <li>extras ${state.context.extras}</li>
-              <li>gap ${state.context.gap ? "yes" : "no"}</li>
-            </ul>`
-          : `<p class="muted" id="statsNone">${escapeHtml(s.none)}</p>`
-      }
-    </div>
-    <div class="muted" id="feedbackStats" style="margin-top:6px">
-      shown ${state.feedback.shown} · accepted ${state.feedback.accepted} · partial ${state.feedback.partialAccepted} · rejected ${state.feedback.rejected} · rate ${(() => { const t = state.feedback.accepted + state.feedback.partialAccepted + state.feedback.rejected; return t > 0 ? Math.round(((state.feedback.accepted + state.feedback.partialAccepted) / t) * 100) : 0; })()}%
-    </div>
-  </section>
+    <button id="context" data-command="${COMMAND.showContext}">${tr("Show Last Context")}</button>
+    <p id="feedbackStats"></p>
+  </details>
+  <button id="settings" data-command="${COMMAND.openSettings}">${tr("Open Settings")}</button>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
-    const s = {
-      keyMissing: ${JSON.stringify(s.keyMissing)},
-      keyReady: ${JSON.stringify(s.keyReady)},
-      setKey: ${JSON.stringify(s.setKey)},
-      updateKey: ${JSON.stringify(s.updateKey)},
-      none: ${JSON.stringify(s.none)},
-    };
-    function apply(state) {
-      document.getElementById("statusText").textContent = state.statusLabel;
-      document.getElementById("statusError").textContent = state.error || "";
-      const signal = document.getElementById("signal");
-      signal.className = "signal " + state.status;
-      document.getElementById("metricPrompt").textContent = state.context ? String(state.context.prompt) : "—";
-      document.getElementById("metricSuffix").textContent = state.context ? String(state.context.suffix) : "—";
-      document.getElementById("metricExtras").textContent = state.context ? String(state.context.extras) : "—";
-      document.getElementById("enable").checked = state.enabled;
-      document.getElementById("flash").className = state.model === "flash" ? "primary active" : "";
-      document.getElementById("pro").className = state.model === "pro" ? "primary active" : "";
-      document.getElementById("keyStatus").textContent = state.hasKey ? s.keyReady : s.keyMissing;
-      document.getElementById("key").textContent = state.hasKey ? s.updateKey : s.setKey;
-      document.getElementById("providerLabel").textContent = state.provider === "openai-compatible" ? "OpenAI-compatible" : "DeepSeek";
-      const fbTotal = state.feedback.accepted + state.feedback.partialAccepted + state.feedback.rejected;
-      const fbRate = fbTotal > 0 ? Math.round(((state.feedback.accepted + state.feedback.partialAccepted) / fbTotal) * 100) : 0;
-      document.getElementById("feedbackStats").textContent = "shown " + state.feedback.shown + " · accepted " + state.feedback.accepted + " · partial " + state.feedback.partialAccepted + " · rejected " + state.feedback.rejected + " · rate " + fbRate + "%";
-      document.getElementById("contextMode").value = state.contextMode;
-      document.getElementById("output").value = String(state.maxOutputTokens);
-      document.getElementById("candidates").value = String(state.maxCandidates);
-      document.getElementById("maxInput").value = String(state.maxInputChars);
-      document.getElementById("maxSuffix").value = String(state.maxSuffixChars);
-      document.getElementById("temperature").value = String(state.temperature);
-      document.getElementById("tempValue").textContent = String(state.temperature);
-      document.getElementById("timeout").value = String(state.timeoutMs);
-      document.getElementById("extraFiles").value = String(state.maxExtraFiles);
-      document.getElementById("openTabs").checked = state.includeOpenTabs;
-      document.getElementById("codebase").checked = state.includeCodebase;
-      document.getElementById("markup").checked = state.enableInMarkup;
-      document.getElementById("streaming").checked = state.streamingGhost;
-      const block = document.getElementById("statsBlock");
-      if (state.context) {
-        const list = document.createElement("ul");
-        list.className = "stats";
-        [
-          ["prompt", state.context.prompt],
-          ["suffix", state.context.suffix],
-          ["extras", state.context.extras],
-          ["gap", state.context.gap ? "yes" : "no"],
-        ].forEach(([label, value]) => {
-          const item = document.createElement("li");
-          item.textContent = label + " " + value;
-          list.appendChild(item);
-        });
-        block.replaceChildren(list);
-      } else {
-        const empty = document.createElement("p");
-        empty.className = "muted";
-        empty.textContent = s.none;
-        block.replaceChildren(empty);
-      }
+    const byId = id => document.getElementById(id);
+    const text = ${json(text)};
+    const fields = [...document.querySelectorAll("[data-setting]")];
+    const previous = vscode.getState() || {};
+    for (const details of document.querySelectorAll("details")) {
+      details.open = Boolean(previous[details.id]);
+      details.addEventListener("toggle", () => {
+        previous[details.id] = details.open;
+        vscode.setState(previous);
+      });
     }
-    window.addEventListener("message", (event) => {
-      if (event.data && event.data.type === "update") {
-        apply(event.data.state);
+    function apply(state) {
+      byId("statusText").className = state.status;
+      byId("statusText").textContent = state.statusLabel;
+      byId("statusError").textContent = state.error;
+      byId("enable").checked = state.enabled;
+      byId("key").textContent = state.hasKey ? text.update : text.key;
+      byId("key").classList.toggle("primary", !state.hasKey);
+      byId("keySource").textContent = state.envKey ? text.env : "";
+      byId("test").hidden = !state.hasKey;
+      byId("providerLabel").textContent = state.provider === "deepseek" ? "DeepSeek" : "OpenAI-compatible";
+      byId("activeModel").textContent = state.model;
+      byId("projectModel").textContent = state.projectModel ? text.project + " · " + state.projectModel : "";
+      const tabs = state.includeOpenTabs && state.maxExtraFiles > 0;
+      byId("scope").textContent = state.includeCodebase ? (tabs ? text.rich : text.files) : (tabs ? text.balanced : text.current);
+      byId("presetHint").hidden = state.contextMode === "custom";
+      byId("streamHint").hidden = state.maxCandidates === 1;
+      byId("lockedHint").hidden = !fields.some(field => state.locked.includes(field.dataset.setting));
+      for (const field of fields) {
+        const id = field.dataset.setting;
+        const incompatible = id === "streamingGhost" && state.maxCandidates > 1;
+        field.disabled = incompatible || state.locked.includes(id);
+        if (field.type === "checkbox") field.checked = !incompatible && state[id];
+        else if (field.type !== "number" || field !== document.activeElement) field.value = String(state[id]);
       }
-    });
-    document.getElementById("enable").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setEnable", value: event.target.checked });
-    });
-    document.getElementById("flash").addEventListener("click", () => {
-      vscode.postMessage({ type: "setModel", alias: "flash" });
-    });
-    document.getElementById("pro").addEventListener("click", () => {
-      vscode.postMessage({ type: "setModel", alias: "pro" });
-    });
-    document.getElementById("contextMode").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "contextMode", value: event.target.value });
-    });
-    document.getElementById("output").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setOutput", value: Number(event.target.value) });
-    });
-    document.getElementById("candidates").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setCandidates", value: Number(event.target.value) });
-    });
-    document.getElementById("codebase").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setIncludeCodebase", value: event.target.checked });
-    });
-    document.getElementById("maxInput").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "maxInputChars", value: Number(event.target.value) });
-    });
-    document.getElementById("maxSuffix").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "maxSuffixChars", value: Number(event.target.value) });
-    });
-    document.getElementById("temperature").addEventListener("input", (event) => {
-      document.getElementById("tempValue").textContent = event.target.value;
-      vscode.postMessage({ type: "setSetting", key: "temperature", value: Number(event.target.value) });
-    });
-    document.getElementById("timeout").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "timeoutMs", value: Number(event.target.value) });
-    });
-    document.getElementById("extraFiles").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "maxExtraFiles", value: Number(event.target.value) });
-    });
-    document.getElementById("openTabs").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "includeOpenTabs", value: event.target.checked });
-    });
-    document.getElementById("markup").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "enableInMarkup", value: event.target.checked });
-    });
-    document.getElementById("streaming").addEventListener("change", (event) => {
-      vscode.postMessage({ type: "setSetting", key: "streamingGhost", value: event.target.checked });
-    });
-    document.getElementById("key").addEventListener("click", () => {
-      vscode.postMessage({ type: "command", command: "${COMMAND.setApiKey}" });
-    });
-    document.getElementById("settings").addEventListener("click", () => {
-      vscode.postMessage({ type: "command", command: "${COMMAND.openSettings}" });
-    });
-    document.getElementById("context").addEventListener("click", () => {
-      vscode.postMessage({ type: "command", command: "${COMMAND.showContext}" });
-    });
-    apply(${JSON.stringify(state)});
+      byId("metrics").hidden = !state.context;
+      byId("empty").hidden = Boolean(state.context);
+      byId("context").disabled = !state.context;
+      if (state.context) {
+        byId("elapsed").textContent = state.latency + " ms" + (state.cacheHit ? " · " + text.cached : "");
+        for (const key of ["prompt","suffix","extras"]) byId(key).textContent = state.context[key];
+      }
+      const fb = state.feedback;
+      const accepted = fb.accepted + fb.partialAccepted;
+      const count = accepted + fb.rejected;
+      const rate = count ? Math.round(100 * accepted / count) + "%" : "—";
+      byId("feedbackStats").textContent = text.shown + " " + fb.shown + " · " + text.rate + " " + rate;
+    }
+    for (const button of document.querySelectorAll("[data-command]")) {
+      button.addEventListener("click", () => vscode.postMessage({type:"command", command:button.dataset.command}));
+    }
+    byId("enable").addEventListener("change", e => vscode.postMessage({type:"setEnable", value:e.target.checked}));
+    for (const field of fields) {
+      field.addEventListener("change", () => {
+        if (field.disabled || !field.reportValidity()) return;
+        const value = field.type === "checkbox" ? field.checked : field.type === "number" ? field.valueAsNumber : field.value;
+        vscode.postMessage({type:"setSetting", key:field.dataset.setting, value});
+      });
+    }
+    window.addEventListener("message", e => { if (e.data?.type === "update") apply(e.data.state); });
+    apply(${json(state)});
   </script>
 </body>
 </html>`;

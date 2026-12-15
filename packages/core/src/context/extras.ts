@@ -12,7 +12,7 @@ export function formatExtraBlock(file: ExtraFile, maxChars: number): string {
 
 export function formatExtras(files: ExtraFile[], config: FimConfig): string {
   const maxFiles = config.maxExtraFiles + config.maxCodebaseFiles;
-  const totalBudget = Math.max(config.extrasBudgetChars, config.codebaseBudgetChars);
+  const totalBudget = Math.max(config.extrasBudgetChars, config.includeCodebase ? config.codebaseBudgetChars : 0);
   if (maxFiles <= 0 || totalBudget <= 0) {
     return "";
   }

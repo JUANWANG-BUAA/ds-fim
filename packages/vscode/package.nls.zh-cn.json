@@ -1,6 +1,6 @@
 {
   "displayName": "DeepSeek FIM",
-  "description": "仅 Tab 幽灵文本的 DeepSeek V4 Beta FIM。自带密钥，无聊天、无 Agent。",
+  "description": "仅 Tab 幽灵文本的 DeepSeek Beta FIM。自带密钥，无聊天、无 Agent。",
   "category": "DeepSeek FIM",
   "capability.untrusted": "由于源码上下文可能发送到配置的 Provider，只有信任此工作区后才启用代码补全。",
   "command.showMenu": "显示菜单",
@@ -25,9 +25,7 @@
   "config.group.output": "DeepSeek FIM: 输出",
   "config.group.advanced": "DeepSeek FIM: 高级",
   "config.enable": "启用行内 FIM 补全。也可点击状态栏的 **DS FIM** 开关。",
-  "config.model": "用于 FIM 的 DeepSeek V4 模型。可在状态栏菜单中切换，不必改 JSON。",
-  "config.model.flash": "deepseek-v4-flash — 更快、更便宜",
-  "config.model.pro": "deepseek-v4-pro — 更慢、更贴近原文",
+  "config.model": "DeepSeek 模型 ID。可填写 flash、pro 或完整 ID。使用「选择模型」可从服务端获取列表。",
   "config.debounceMs": "在 VS Code 自带的行内补全防抖之后，再额外等待多久再发请求。",
   "config.autoRetrigger": "编辑器没有自动刷新补全时，在输入后自动重新触发行内补全。",
   "config.maxInputChars": "输入预算：装配进 `prompt` 的最大字符数（打开的标签页 + 文件头 + 光标前文本）。",

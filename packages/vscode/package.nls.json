@@ -1,6 +1,6 @@
 {
   "displayName": "DeepSeek FIM",
-  "description": "Tab-only Fill-In-the-Middle for DeepSeek V4 Beta. BYOK, no chat, no agent.",
+  "description": "Tab-only Fill-In-the-Middle for DeepSeek Beta. BYOK, no chat, no agent.",
   "category": "DeepSeek FIM",
   "capability.untrusted": "Code completions are available only after you trust this workspace because source context may be sent to the configured provider.",
   "command.showMenu": "Show Menu",
@@ -25,9 +25,7 @@
   "config.group.output": "DeepSeek FIM: Output",
   "config.group.advanced": "DeepSeek FIM: Advanced",
   "config.enable": "Enable inline FIM completions. You can also toggle from the **DS FIM** status bar item.",
-  "config.model": "DeepSeek V4 model used for FIM. Switch from the status bar menu without editing JSON.",
-  "config.model.flash": "deepseek-v4-flash — faster, cheaper",
-  "config.model.pro": "deepseek-v4-pro — slower, closer copies",
+  "config.model": "DeepSeek model ID. Use flash, pro or an exact ID. Use Select Model to fetch available IDs.",
   "config.debounceMs": "Extra wait after VS Code's own inline-completion debounce before sending a request.",
   "config.autoRetrigger": "Automatically re-trigger inline completions after typing when the editor did not refresh the suggestion.",
   "config.maxInputChars": "Input budget: max characters assembled into `prompt` (open tabs + file head + text before the cursor).",

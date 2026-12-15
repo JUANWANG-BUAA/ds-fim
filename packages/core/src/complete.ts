@@ -6,6 +6,9 @@ import { cacheKey, CompletionCache } from "./schedule/cache.ts";
 import { shouldSkip } from "./skip.ts";
 import type {
   CompleteOk,
+  ContextParts,
+  FimConfig,
+  CompleteFail,
   CompleteRequest,
   CompleteResult,
   FimClient,
@@ -19,8 +22,19 @@ export class FimEngine {
     private readonly cache = new CompletionCache(DEFAULT_FIM_CONFIG.cacheTtlMs, DEFAULT_FIM_CONFIG.cacheMaxEntries),
   ) {}
 
+  clearCache(): void {
+    this.cache.clear();
+  }
+
   async complete(request: CompleteRequest): Promise<CompleteResult> {
     const config = clampConfig(request.config);
+    const prepared = this.prepare(request, config);
+    if ("ok" in prepared) return prepared;
+    return this.run(request, config, prepared);
+  }
+
+  private prepare(request: CompleteRequest, config: FimConfig): ContextParts | CompleteFail {
+    if (request.signal.aborted) return { ok: false, reason: "aborted", message: "aborted" };
     const skipped = shouldSkip(request.input, config);
     if (skipped) {
       return { ok: false, reason: "skipped", message: skipped };
@@ -35,15 +49,22 @@ export class FimEngine {
       return { ok: false, reason: "auth", message: `API key should start with ${prefix}` };
     }
 
+    return parts;
+  }
+
+  private async run(request: CompleteRequest, config: FimConfig, parts: ContextParts): Promise<CompleteResult> {
     this.cache.setTtl(config.cacheTtlMs);
     this.cache.setMaxEntries(config.cacheMaxEntries);
-    const key = cacheKey(
-      config.model,
-      parts.prompt,
-      parts.suffix,
-      config.temperature,
-      `${config.provider}\0${config.apiBase}\0${config.maxOutputTokens}\0${config.stop.join("\0")}`,
-    );
+    const key =
+      config.cacheTtlMs <= 0
+        ? ""
+        : cacheKey(
+            config.model,
+            parts.prompt,
+            parts.suffix,
+            config.temperature,
+            `${config.provider}\0${config.apiBase}\0${config.maxCompletionLines}\0${request.input.languageId}\0${config.maxOutputTokens}\0${config.stop.join("\0")}`,
+          );
     const cached = config.cacheTtlMs > 0 ? this.cache.get(key) : undefined;
     if (cached) {
       return {
@@ -60,6 +81,7 @@ export class FimEngine {
     }
 
     const clientRequest: FimClientRequest = {
+      provider: config.provider,
       apiBase: config.apiBase,
       apiKey: request.apiKey,
       model: config.model,
@@ -121,7 +143,10 @@ export class FimEngine {
     }
     const lines = text.split("\n");
     if (lines.length > config.maxCompletionLines) {
-      text = lines.slice(0, config.maxCompletionLines).join("\n").replace(/[\s\u00a0]+$/u, "");
+      text = lines
+        .slice(0, config.maxCompletionLines)
+        .join("\n")
+        .replace(/[\s\u00a0]+$/u, "");
       if (!text) {
         return { ok: false, reason: "empty", message: "empty completion" };
       }
@@ -142,6 +167,8 @@ export class FimEngine {
    */
   async completeMany(request: CompleteRequest, count = request.config.maxCandidates || 1): Promise<CompleteOk[]> {
     const config = clampConfig(request.config);
+    const parts = this.prepare(request, config);
+    if ("ok" in parts) return [];
     const capped = Math.max(1, Math.min(5, Math.trunc(count)));
     const temperatures = Array.from({ length: capped }, (_, index) => {
       if (index === 0) return config.temperature;
@@ -150,11 +177,8 @@ export class FimEngine {
       return Math.min(1, Math.max(0, config.temperature + direction * distance));
     });
     const variants = await Promise.all(
-      temperatures.slice(0, capped).map(async (temperature) => {
-        const result = await this.complete({
-          ...request,
-          config: { ...config, temperature },
-        });
+      [...new Set(temperatures)].map(async (temperature) => {
+        const result = await this.run(request, { ...config, temperature }, parts);
         return result.ok ? result : undefined;
       }),
     );

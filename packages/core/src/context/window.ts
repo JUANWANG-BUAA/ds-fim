@@ -27,12 +27,12 @@ export function windowPrefix(
 
   const marker = gapMarker(languageId);
   const available = Math.max(0, budget - marker.length);
-  const headerKeep = Math.min(headerChars, available);
+  const headerKeep = Math.min(headerChars, Math.max(0, available - Math.min(256, Math.ceil(available / 2))));
   const nearKeep = available - headerKeep;
 
   if (nearKeep <= 0) {
-    const header = takeStart(prefix, budget);
-    return { header, near: "", gap: false, text: header };
+    const near = takeEnd(prefix, budget);
+    return { header: "", near, gap: true, text: near };
   }
 
   const header = takeStart(prefix, headerKeep);

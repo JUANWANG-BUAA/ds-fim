@@ -1,8 +1,17 @@
 import * as vscode from "vscode";
+import { isSensitivePath } from "./redact.ts";
 import { COMMAND } from "./ids.ts";
-import { isEnabled, readModelAlias, readProvider } from "./settings.ts";
+import { isEnabled, readFimConfig } from "./settings.ts";
 
-export type StatusKind = "disabled" | "nokey" | "idle" | "loading" | "error";
+export function pauseReason(doc = vscode.window.activeTextEditor?.document): string | undefined {
+  if (!vscode.workspace.isTrusted) return vscode.l10n.t("Paused in an untrusted workspace");
+  if (doc && (isSensitivePath(doc.fileName) || doc.languageId === "dotenv")) {
+    return vscode.l10n.t("Paused for this sensitive file");
+  }
+  return undefined;
+}
+
+export type StatusKind = "paused" | "disabled" | "nokey" | "idle" | "loading" | "error";
 
 export class FimStatusBar implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
@@ -34,7 +43,6 @@ export class FimStatusBar implements vscode.Disposable {
 
   setMetrics(text: string): void {
     this.metricsText = text;
-    this.render();
   }
 
   dispose(): void {
@@ -42,33 +50,28 @@ export class FimStatusBar implements vscode.Disposable {
   }
 
   private render(): void {
-    const model = readModelAlias() === "pro" ? "Pro" : "Flash";
-    const provider = readProvider() === "openai-compatible" ? "OpenAI-compatible" : "DeepSeek";
+    const { model, provider: id } = readFimConfig();
+    const provider = id === "openai-compatible" ? "OpenAI-compatible" : "DeepSeek";
     this.item.command = COMMAND.showMenu;
     this.item.accessibilityInformation = {
       label: vscode.l10n.t("DeepSeek FIM, {0}", model),
     };
 
     switch (this.kind) {
+      case "paused":
+        this.item.text = "$(shield) DS FIM";
+        this.item.backgroundColor = undefined;
+        this.item.tooltip = tooltip(this.lastError, model, provider);
+        break;
       case "disabled":
         this.item.text = "$(circle-slash) DS FIM";
         this.item.backgroundColor = undefined;
-        this.item.tooltip = tooltip(
-          vscode.l10n.t("Completions are disabled"),
-          model,
-          provider,
-          this.metricsText,
-        );
+        this.item.tooltip = tooltip(vscode.l10n.t("Completions are disabled"), model, provider, this.metricsText);
         break;
       case "nokey":
         this.item.text = "$(key) DS FIM";
         this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-        this.item.tooltip = tooltip(
-          vscode.l10n.t("Set an API key to start"),
-          model,
-          provider,
-          this.metricsText,
-        );
+        this.item.tooltip = tooltip(vscode.l10n.t("Set an API key to start"), model, provider, this.metricsText);
         break;
       case "loading":
         this.item.text = "$(loading~spin) DS FIM";
@@ -78,7 +81,12 @@ export class FimStatusBar implements vscode.Disposable {
       case "error":
         this.item.text = "$(warning) DS FIM";
         this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
-        this.item.tooltip = tooltip(this.lastError || vscode.l10n.t("Last request failed"), model, provider, this.metricsText);
+        this.item.tooltip = tooltip(
+          this.lastError || vscode.l10n.t("Last request failed"),
+          model,
+          provider,
+          this.metricsText,
+        );
         break;
       default:
         this.item.text = "$(sparkle) DS FIM";
@@ -90,7 +98,7 @@ export class FimStatusBar implements vscode.Disposable {
 
 function tooltip(status: string, model: string, provider: string, metrics = ""): vscode.MarkdownString {
   const md = new vscode.MarkdownString(undefined, true);
-  md.isTrusted = { enabledCommands: [COMMAND.openSettings, COMMAND.setApiKey] };
+  md.isTrusted = { enabledCommands: [COMMAND.openSettings, COMMAND.setApiKey, COMMAND.selectModel] };
   md.supportThemeIcons = true;
   md.appendMarkdown("**DeepSeek FIM** · ");
   md.appendText(`${model} · ${provider}\n\n${status}\n\n`);
@@ -98,15 +106,12 @@ function tooltip(status: string, model: string, provider: string, metrics = ""):
     md.appendText(`\n${metrics}\n`);
   }
   md.appendMarkdown(
-    `[$(gear) ${vscode.l10n.t("Settings")}](command:${COMMAND.openSettings}) · [$(key) ${vscode.l10n.t("API Key")}](command:${COMMAND.setApiKey})`,
+    `[${vscode.l10n.t("Select model…")}](command:${COMMAND.selectModel}) · [$(gear) ${vscode.l10n.t("Settings")}](command:${COMMAND.openSettings}) · [$(key) ${vscode.l10n.t("API Key")}](command:${COMMAND.setApiKey})`,
   );
   return md;
 }
 
-export async function syncStatus(
-  status: FimStatusBar,
-  hasKey: boolean,
-): Promise<void> {
+export async function syncStatus(status: FimStatusBar, hasKey: boolean): Promise<void> {
   if (status.getKind() === "loading") {
     return;
   }
@@ -114,5 +119,7 @@ export async function syncStatus(
     status.set("disabled");
     return;
   }
-  status.set(hasKey ? "idle" : "nokey");
+  const reason = pauseReason();
+  if (reason) status.set("paused", reason);
+  else status.set(hasKey ? "idle" : "nokey");
 }

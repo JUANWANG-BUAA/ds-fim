@@ -2,7 +2,7 @@
   "name": "ds-fim",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "ds-fim",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -260,18 +260,14 @@
           "dsFim.model": {
             "type": "string",
             "order": 2,
-            "enum": [
-              "flash",
-              "pro"
-            ],
-            "enumDescriptions": [
-              "%config.model.flash%",
-              "%config.model.pro%"
-            ],
+            "minLength": 1,
+            "maxLength": 200,
+            "examples": ["flash", "pro", "deepseek-flash", "deepseek-v4-pro"],
             "default": "flash",
             "markdownDescription": "%config.model%"
           },
           "dsFim.provider": {
+            "scope": "application",
             "type": "string",
             "order": 3,
             "enum": [
@@ -301,10 +297,11 @@
           "dsFim.customModel": {
             "type": "string",
             "order": 5,
-            "default": "deepseek-v4-flash",
+            "default": "deepseek-flash",
             "markdownDescription": "%config.customModel%"
           },
           "dsFim.apiKeyPrefix": {
+            "scope": "application",
             "type": "string",
             "order": 5,
             "default": "sk-",
@@ -313,7 +310,7 @@
           "dsFim.debounceMs": {
             "type": "number",
             "order": 6,
-            "default": 180,
+            "default": 90,
             "minimum": 0,
             "maximum": 2000,
             "markdownDescription": "%config.debounceMs%"
@@ -514,6 +511,7 @@
         "order": 4,
         "properties": {
           "dsFim.apiBase": {
+            "scope": "application",
             "type": "string",
             "order": 1,
             "default": "https://api.deepseek.com/beta",
@@ -542,6 +540,7 @@
             "markdownDescription": "%config.stop%"
           },
           "dsFim.extraHeaders": {
+            "scope": "application",
             "type": "object",
             "additionalProperties": {
               "type": "string"
@@ -598,7 +597,7 @@
     ]
   },
   "scripts": {
-    "vscode:prepublish": "node esbuild.cjs",
+    "vscode:prepublish": "node esbuild.cjs --release",
     "build": "node esbuild.cjs",
     "watch": "node esbuild.cjs --watch",
     "typecheck": "tsc --noEmit -p tsconfig.json",

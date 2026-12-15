@@ -34,7 +34,7 @@ describe("streaming deltas", () => {
     const result = await client.complete({
       apiBase: "https://api.deepseek.com/beta",
       apiKey: "sk-test",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       prompt: "a",
       suffix: "b",
       maxTokens: 16,

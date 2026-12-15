@@ -20,7 +20,7 @@ describe("DeepSeekFimClient", () => {
         max_tokens: number;
         stream: boolean;
       };
-      expect(body.model).toBe("deepseek-v4-flash");
+      expect(body.model).toBe("deepseek-flash");
       expect(body.prompt).toBe("function x() {\n");
       expect(body.suffix).toBe("\n}");
       expect(body.max_tokens).toBe(128);
@@ -39,7 +39,7 @@ describe("DeepSeekFimClient", () => {
     const result = await client.complete({
       apiBase: "https://api.deepseek.com/beta",
       apiKey: "sk-test",
-      model: "deepseek-v4-flash",
+      model: "deepseek-flash",
       prompt: "function x() {\n",
       suffix: "\n}",
       maxTokens: 128,
@@ -60,7 +60,7 @@ describe("DeepSeekFimClient", () => {
       client.complete({
         apiBase: "https://api.deepseek.com/beta",
         apiKey: "sk-bad",
-        model: "deepseek-v4-flash",
+        model: "deepseek-flash",
         prompt: "a",
         suffix: "b",
         maxTokens: 16,

@@ -21,15 +21,16 @@ export function assembleContext(input: CompleteInput, config: FimConfig): Contex
   const fullPrefix = text.slice(0, clamped);
   const fullSuffix = text.slice(clamped);
 
-  const extras = formatExtras(input.extras, config);
-  const extrasText = extras.slice(0, config.extrasBudgetChars);
-  const semanticText = input.semantic?.trim() ?? "";
-  const semanticBlock = semanticText ? `${semanticText}\n` : "";
-  const remaining = Math.max(0, config.maxInputChars - extrasText.length - semanticText.length);
+  const currentBanner = fileBanner(input.filepath, input.languageId).slice(0, 512);
+  const available = config.maxInputChars - currentBanner.length;
+  const semanticText = (input.semantic?.trim() ?? "").slice(0, Math.min(2400, Math.floor(available / 4)));
+  const semanticBlock = semanticText ? semanticText + "\n" : "";
+  const extrasBudget = Math.max(0, available - semanticBlock.length - 512);
+  const extrasText = formatExtras(input.extras, config).slice(0, extrasBudget);
+  const remaining = available - semanticBlock.length - extrasText.length - (extrasText && !extrasText.endsWith("\n") ? 1 : 0);
 
   const windowed = windowPrefix(fullPrefix, remaining, config.headerChars, input.languageId);
   const suffix = windowSuffix(fullSuffix, config.maxSuffixChars);
-  const currentBanner = fileBanner(input.filepath, input.languageId);
   const body = `${semanticBlock}${currentBanner}${windowed.text}`;
 
   const prompt = extrasText

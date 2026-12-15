@@ -22,3 +22,4 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm --filter ds-fim package
+      - run: node experiments/extension-smoke.cjs
