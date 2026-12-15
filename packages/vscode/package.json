@@ -2,7 +2,7 @@
   "name": "ds-fim",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "ds-fim",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -136,6 +136,16 @@
         "title": "%command.suggestTestFile%",
         "category": "%category%",
         "icon": "$(beaker)"
+      },
+      {
+        "command": "dsFim.copyMetrics",
+        "title": "%command.copyMetrics%",
+        "category": "%category%"
+      },
+      {
+        "command": "dsFim.resetMetrics",
+        "title": "%command.resetMetrics%",
+        "category": "%category%"
       },
       {
         "command": "dsFim.resetProfiles",

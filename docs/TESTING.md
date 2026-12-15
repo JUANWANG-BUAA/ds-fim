@@ -57,6 +57,33 @@ node experiments/extension-smoke.cjs
 
 堆内存指标取依次读取 64 个约 18 万字符的文件前后、强制回收后的差值；接近零时会因 GC 噪声出现负数。此测试不测编辑器进程总内存、键盘防抖、网络或真实模型延迟。
 
+## 0.5.0 会话统计与开销
+
+```bash
+node --expose-gc experiments/extension-smoke.cjs packages/vscode --bench-feedback
+```
+
+传入解压后的扩展目录即可对比其他版本。在相同的模拟宿主中先预热 1,000 轮，再回放 5,000 轮。每轮依次删除两个字符、键入 4、键入 2，并调用提供器。关闭侧边栏，使用热缓存。每次测量 15,000 次编辑，确认测量期间额外 HTTP 请求为 0。记录 Node 进程的 CPU 时间和两次强制回收之间的堆变化。该用例不包含图形渲染、其他扩展、真实模型或网络延迟。
+
+macOS arm64，Node v26.14.0，比较发布构建，各运行 3 次，取中位数。0.4.0 每次编辑消耗 3.62 微秒 CPU，0.5.0 为 4.94 微秒。两者堆变化中位数分别为 −2 KiB 和 18 KiB。负值可来自 GC 波动。这个差值不能推算日常使用的 VS Code 总内存。
+
+### 实际编辑器验收
+
+以下命令在临时的 VS Code 配置下运行 `experiments/editor-smoke.cjs`，需要可启动图形程序的 macOS 会话。测试用本地 HTTP 服务、虚构密钥和未命名文档检查补全提交、确认回调及撤销。只在输出 `Editor completion, confirmation and undo OK` 时视为通过。命令行安装和模拟宿主测试单独验收。
+
+```bash
+pnpm build
+profile=$(mktemp -d)
+mkdir -p "$profile/data/User" "$profile/ext"
+echo '{"dsFim.contextMode":"fast","dsFim.apiBase":"http://127.0.0.1:43187/beta","dsFim.autoRetrigger":false,"editor.inlineSuggest.enabled":true,"editor.quickSuggestions":false,"telemetry.telemetryLevel":"off"}' > "$profile/data/User/settings.json"
+DEEPSEEK_API_KEY=sk-synthetic "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" \
+  --user-data-dir "$profile/data" --extensions-dir "$profile/ext" --disable-extensions \
+  --extensionDevelopmentPath "$PWD/packages/vscode" \
+  --extensionTestsPath "$PWD/experiments/editor-smoke.cjs" --new-window --verbose
+```
+
+会话样本只匹配文档版本、光标位置一致且在编辑后 2 秒内触发的自动补全。长度超过 4,096 的插入和多段编辑不参与延迟统计。编辑次数以启用补全、受信任且未暂停的活动文档变更事件为单位，排除撤销和重做。字符按 UTF-16 长度计，候选中的 CRLF 统一为 LF。每千保留字符 token 用量为已知输入输出 token 总和乘以 1,000，再除以保留字符数。
+
 ## 0.4.0 连续输入对照
 
 2026-12-15，在同一个模拟宿主中用本地 HTTP 服务给出 `42;`，依次键入 `4` 和 `2`，每次都调用行内补全。包含首次生成，0.3.0 发出 3 次请求，0.4.0 发出 1 次，双方都依次返回 `42;`、`2;`、`;`。可对两份解压后的扩展分别运行以下命令。

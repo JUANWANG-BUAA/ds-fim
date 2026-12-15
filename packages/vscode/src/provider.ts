@@ -15,6 +15,7 @@ type Origin = {
   offset: number;
   automatic: boolean;
   config: CompleteRequest["config"];
+  from: number | undefined;
 };
 type StreamSession = Origin & {
   document: vscode.TextDocument;
@@ -22,6 +23,7 @@ type StreamSession = Origin & {
   selected: string | undefined;
   accumulated: string;
   ended?: boolean;
+  hasContent?: boolean;
   expires: number;
 };
 
@@ -70,6 +72,8 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
 
   onEdit(event: vscode.TextDocumentChangeEvent): void {
     this.cancel();
+    this.feedback?.metrics.edit(event);
+    this.feedback?.refreshSoon();
     this.continuation.advance(event);
     if (readBehavior().adaptiveDebounce) this.cadence.observe(event);
   }
@@ -123,7 +127,19 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     const selection = context.selectedCompletionInfo;
     const selected = selection?.text;
     const range = selection?.range ?? new vscode.Range(position, position);
-    const item = (text: string) => new vscode.InlineCompletionItem((selected ?? "") + text, range);
+    const deliver = (texts: string[], refresh = false, from?: number, learn = automatic) => {
+      const full = selected ? texts.map((text) => selected + text) : texts;
+      const commands = this.feedback?.offer(
+        document.uri.toString(),
+        selection ? document.offsetAt(range.start) : offset,
+        full,
+        behavior.personalize && learn && !selection ? document.languageId : undefined,
+        refresh,
+        selected,
+      );
+      this.feedback?.metrics.delivered(from);
+      return full.map((text, i) => new vscode.InlineCompletionItem(text, range, commands?.[i]));
+    };
     const stream = this.streamSession;
     if (
       stream &&
@@ -133,11 +149,12 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
       stream.selected === selected &&
       stream.expires > started
     ) {
-      return stream.accumulated ? [item(stream.accumulated)] : null;
+      return stream.accumulated.trim() ? deliver([stream.accumulated], true, undefined, stream.automatic) : null;
     }
 
     this.cancel();
     if (selection || !behavior.reuseSuggestions) this.continuation.clear();
+    const from = this.feedback?.metrics.start(version, offset, automatic, started);
     const remaining = this.continuation.get(document, offset, config);
     if (remaining) {
       const notify = !this.lastCacheHit || this.lastUsage !== undefined;
@@ -150,9 +167,11 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
         this.status.set("idle");
         this.hub.ping();
       }
-      return remaining.map(item);
+      const suggestions = deliver(remaining, true, from);
+      this.feedback?.metrics.completed(from, false, true);
+      return suggestions;
     }
-    const origin = { offset: selection ? document.offsetAt(range.start) : offset, automatic, config };
+    const origin = { offset, automatic, config, from };
     const controller = new AbortController();
     this.inflight = controller;
     const signal = controller.signal;
@@ -186,10 +205,10 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
       const planned = planLength(config, behavior.completionLength, automatic, input, preference);
       const request: CompleteRequest = { input, config: planned, apiKey, signal };
       if (config.streamingGhost && config.maxCandidates === 1) {
-        const session = { ...origin, document, version, offset, selected, accumulated: "", expires: Infinity };
+        const session = { ...origin, document, version, selected, accumulated: "", expires: Infinity };
         this.streamSession = session;
         const initial = await this.startStreaming(request, session, started);
-        return !stale() && initial ? [item(initial)] : null;
+        return !stale() && initial ? deliver([initial], false, from) : null;
       }
 
       if (isDebugContext() && config.maxCandidates === 1) {
@@ -212,7 +231,13 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
         return null;
       }
       this.record(document, items, started, origin, selected);
-      return items.map((result) => item(result.text));
+      const suggestions = deliver(
+        items.map((result) => result.text),
+        false,
+        from,
+      );
+      this.feedback?.metrics.completed(from, items[0]!.cacheHit);
+      return suggestions;
     } catch (error) {
       if (!stale()) this.failure("unknown", String(error));
       return null;
@@ -254,12 +279,6 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     if (selected === undefined && behavior.reuseSuggestions) {
       this.continuation.remember(document, origin.offset, this.lastCompletionTexts, origin.config);
     }
-    this.feedback?.recordShown(
-      document.uri.toString(),
-      this.lastCompletionTexts,
-      origin.offset,
-      behavior.personalize && origin.automatic && selected === undefined ? document.languageId : undefined,
-    );
     const metrics = [
       "total " + this.lastLatencyMs + "ms",
       "cache " + first.cacheHit,
@@ -295,6 +314,10 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
           if (!delta) return;
         }
         session.accumulated += delta;
+        if (!session.hasContent) {
+          if (!/\S/u.test(delta)) return;
+          session.hasContent = true;
+        }
         resolve(session.accumulated);
         this.scheduleStreamRefresh(session);
       };
@@ -310,6 +333,7 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
           const changed = session.accumulated && session.accumulated !== result.text;
           session.accumulated = result.text;
           session.expires = Date.now() + request.config.cacheTtlMs;
+          this.feedback?.metrics.completed(session.from, result.cacheHit);
           this.record(session.document, [result], started, session, session.selected);
           resolve(result.text);
           if (changed) this.scheduleStreamRefresh(session);

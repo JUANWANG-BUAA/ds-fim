@@ -9,6 +9,7 @@ import { collectInput } from "../src/workspace.ts";
 import { CodebaseContext } from "../src/codebase-context.ts";
 import { Continuation, TypingCadence, planLength } from "../src/adaptive.ts";
 import { NextPrediction } from "../src/next-prediction.ts";
+import { FeedbackTracker } from "../src/feedback.ts";
 import { TabLru } from "../src/tab-lru.ts";
 import { DsFimCompletionProvider } from "../src/provider.ts";
 import {
@@ -38,6 +39,7 @@ vi.mock("vscode", () => ({
     constructor(
       public insertText: string,
       public range: unknown,
+      public command?: unknown,
     ) {}
   },
   Range: class {
@@ -51,6 +53,7 @@ vi.mock("vscode", () => ({
   commands: { executeCommand: mock.commands },
   workspace: {
     isTrusted: true,
+    onDidChangeTextDocument: () => ({ dispose: vi.fn() }),
     textDocuments: mock.docs,
     asRelativePath: (uri: vscode.Uri) => uri.fsPath,
     workspaceFolders: mock.folders,
@@ -219,7 +222,10 @@ describe("context collection", () => {
   });
 });
 
-function setupProvider(complete: (req: FimClientRequest) => Promise<{ text: string; finishReason: "stop" }>) {
+function setupProvider(
+  complete: (req: FimClientRequest) => Promise<{ text: string; finishReason: "stop" }>,
+  feedback?: FeedbackTracker,
+) {
   mock.config.set("contextMode", "fast");
   const doc = document("/app/app.ts", "export const answer = ");
   const pos = doc.positionAt(Infinity);
@@ -234,6 +240,8 @@ function setupProvider(complete: (req: FimClientRequest) => Promise<{ text: stri
     new TabLru(),
     { appendLine: vi.fn() } as never,
     { ping: vi.fn() } as never,
+    undefined,
+    feedback,
   );
   const run = (triggerKind = 0, selectedCompletionInfo?: unknown) =>
     provider.provideInlineCompletionItems(
@@ -246,6 +254,39 @@ function setupProvider(complete: (req: FimClientRequest) => Promise<{ text: stri
 }
 
 describe("provider lifecycle", () => {
+  it("times nonblank stream delivery separately and confirms the actual preview only once", async () => {
+    vi.useFakeTimers();
+    mock.config.set("debounceMs", 0);
+    mock.config.set("streamingGhost", true);
+    const feedback = new FeedbackTracker({ get: vi.fn(), update: vi.fn() } as never, vi.fn());
+    const { run, doc, pos, provider } = setupProvider(async (req) => {
+      req.onDelta?.(" ");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      req.onDelta?.("42");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { text: " 42;", finishReason: "stop" };
+    }, feedback);
+    provider.onEdit({
+      document: doc,
+      contentChanges: [{ rangeLength: 0, rangeOffset: pos.character - 1, text: " " }],
+    } as never);
+    await vi.advanceTimersByTimeAsync(15);
+    const result = run(1);
+    await vi.advanceTimersByTimeAsync(20);
+    const initial = (await result)![0]!;
+    expect(initial.insertText).toBe(" 42");
+    expect(feedback.metrics.snapshot().first.p50).toBe(35);
+    expect(feedback.metrics.snapshot().final.count).toBe(0);
+    await vi.advanceTimersByTimeAsync(40);
+    const latest = (await run(0))![0]!;
+    expect(feedback.metrics.snapshot().final.p50).toBe(75);
+    feedback.confirm(initial.command!.arguments![0]);
+    feedback.confirm(latest.command!.arguments![0]);
+    expect(feedback.getStats()).toMatchObject({ offered: 1, accepted: 1 });
+    expect(feedback.metrics.snapshot().characters).toBe(3);
+    provider.reset();
+    feedback.dispose();
+  });
   it("uses selected IDs in requests and never reuses another model's cache", async () => {
     const complete = vi.fn(async (req: FimClientRequest) => ({ text: req.model, finishReason: "stop" as const }));
     const { run } = setupProvider(complete);

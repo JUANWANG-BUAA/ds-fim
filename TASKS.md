@@ -1,6 +1,6 @@
 # ds-fim 优化任务清单
 
-历史开发记录保留在下方。0.4.0 的功能与验收以 [交互说明](docs/INTERACTION.md)、[更新记录](packages/vscode/CHANGELOG.md) 和 [测试记录](docs/TESTING.md) 为准。
+历史开发记录保留在下方。0.5.0 的功能与验收以 [交互说明](docs/INTERACTION.md)、[更新记录](packages/vscode/CHANGELOG.md) 和 [测试记录](docs/TESTING.md) 为准。
 
 > 状态说明：
 > - [ ] 未开始

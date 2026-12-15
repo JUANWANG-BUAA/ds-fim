@@ -80,5 +80,7 @@
   "config.completionLength": "自动判断、限单行或允许多行。始终遵守行数及输出 token 上限。",
   "config.personalize": "在本工作区按语言统计采纳情况，用于微调自动补全等待时间与长度。",
   "config.predictEdits": "按需在本机预测下一处同名标识符修改，确认预览后仅修改一处。",
-  "command.resetProfiles": "重置本工作区补全偏好"
+  "command.resetProfiles": "重置本工作区补全偏好",
+  "command.copyMetrics": "复制本次会话统计",
+  "command.resetMetrics": "重置本次会话统计"
 }

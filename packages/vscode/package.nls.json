@@ -80,5 +80,7 @@
   "config.completionLength": "Choose auto, single line or multiple lines. Configured line and token limits still apply.",
   "config.personalize": "Use per-language acceptance counts in this workspace to tune automatic timing and length locally.",
   "config.predictEdits": "Suggest one matching identifier change on demand, with a preview. Runs locally.",
-  "command.resetProfiles": "Reset Workspace Completion Preferences"
+  "command.resetProfiles": "Reset Workspace Completion Preferences",
+  "command.copyMetrics": "Copy Session Metrics",
+  "command.resetMetrics": "Reset Session Metrics"
 }

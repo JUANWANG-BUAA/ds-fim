@@ -1,7 +1,7 @@
 import { createFimClient } from "@ds-fim/core";
 import * as vscode from "vscode";
 import type { NextPrediction } from "./next-prediction.ts";
-import type { FeedbackTracker } from "./feedback.ts";
+import { CONFIRM_COMPLETION, type FeedbackTracker } from "./feedback.ts";
 import { COMMAND, EXTENSION_ID } from "./ids.ts";
 import { redactSecrets } from "./redact.ts";
 import { selectModel } from "./model-picker.ts";
@@ -47,10 +47,7 @@ export function registerCommands(
         password: true,
         ignoreFocusOut: true,
         placeHolder: "sk-… or provider key",
-        validateInput: (text) =>
-          text.trim().length === 0
-            ? vscode.l10n.t("API key cannot be empty")
-            : undefined,
+        validateInput: (text) => (text.trim().length === 0 ? vscode.l10n.t("API key cannot be empty") : undefined),
       });
       if (!value) {
         return;
@@ -122,7 +119,9 @@ export function registerCommands(
         void vscode.window.showInformationMessage(vscode.l10n.t("DeepSeek FIM: API key works."));
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        void vscode.window.showErrorMessage(vscode.l10n.t("DeepSeek FIM: API key check failed — {0}", redactSecrets(message)));
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t("DeepSeek FIM: API key check failed — {0}", redactSecrets(message)),
+        );
       }
     }),
     vscode.commands.registerCommand(COMMAND.suggestConfig, async () => {
@@ -159,19 +158,30 @@ export function registerCommands(
       hub.ping();
       void vscode.window.showInformationMessage(vscode.l10n.t("DeepSeek FIM: preset applied."));
     }),
+    vscode.commands.registerCommand(CONFIRM_COMPLETION, (id: unknown) => feedback.confirm(id)),
+    vscode.commands.registerCommand(COMMAND.copyMetrics, async () => {
+      const report = { feedback: feedback.getStats(), metrics: feedback.metrics.snapshot() };
+      await vscode.env.clipboard.writeText(JSON.stringify(report, null, 2));
+      void vscode.window.showInformationMessage(vscode.l10n.t("Session metrics copied."));
+    }),
+    vscode.commands.registerCommand(COMMAND.resetMetrics, () => {
+      provider.changeEditor();
+      feedback.resetSession();
+    }),
     vscode.commands.registerCommand(COMMAND.showFeedback, () => {
       const stats = feedback.getStats();
-      const rate = Math.round(feedback.acceptanceRate() * 100);
+      const metrics = feedback.metrics.snapshot();
       void vscode.window.showInformationMessage(
         vscode.l10n.t(
-          "DeepSeek FIM feedback: {0} shown, {1} accepted, {2} partial, {3} rejected, acceptance {4}%.",
-          stats.shown,
+          "Session: {0} offers, {1} confirmed, {2} characters, {3} quick removals, {4} HTTP attempts.",
+          stats.offered,
           stats.accepted,
-          stats.partialAccepted,
-          stats.rejected,
-          rate,
+          metrics.characters,
+          metrics.reverted,
+          metrics.requests,
         ),
       );
+      return { feedback: stats, metrics };
     }),
     vscode.commands.registerCommand(COMMAND.suggestNextEdit, () => prediction.suggest()),
     vscode.commands.registerCommand(COMMAND.resetProfiles, async () => {

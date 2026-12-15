@@ -1,51 +1,59 @@
+import { randomUUID } from "node:crypto";
 import * as vscode from "vscode";
+import { SessionMetrics } from "./session-metrics.ts";
 
+export const CONFIRM_COMPLETION = "_dsFim.confirmCompletion";
 export type FeedbackStats = {
-  shown: number;
+  offered: number;
   accepted: number;
-  partialAccepted: number;
-  rejected: number;
+  partialEstimated: number;
+  diverged: number;
 };
-
-type Pending = {
-  uri: string;
-  texts: string[];
-  at: number;
-  offset: number | undefined;
-  language: string | undefined;
-  typed: boolean;
-};
-
-const PROFILE_KEY = "dsFim.languageFeedback";
+const emptyStats = (): FeedbackStats => ({ offered: 0, accepted: 0, partialEstimated: 0, diverged: 0 });
+const PROFILE_KEY = "dsFim.languageFeedback.v2";
+const lifetime = 30000;
 type Profile = { total: number; positive: number };
-const STATE_KEY = "dsFim.feedback";
+type Offer = {
+  at: number;
+  language: string | undefined;
+  partial: boolean;
+  closed: boolean;
+  uri: string;
+  offset: number;
+  inserted?: { start: number; rawLength: number; chars: number };
+};
+type Pending = { offer: Offer; texts: string[] };
+type Ticket = { offer: Offer; chars: number; rawLength: number; start: number };
+type Recent = { uri: string; start: number; length: number; chars: number; at: number; language: string | undefined };
 
 export class FeedbackTracker implements vscode.Disposable {
+  metrics = new SessionMetrics();
+  private stats = emptyStats();
   private pending: Pending | undefined;
-  private flushTimer: NodeJS.Timeout | undefined;
-  private stats: FeedbackStats = { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 };
-  private readonly disposable: vscode.Disposable;
-
+  private recent: Recent | undefined;
+  private readonly tickets = new Map<string, Ticket>();
   private readonly profiles = new Map<string, Profile>();
-  private dirty = false;
+  private readonly disposable: vscode.Disposable;
+  private refreshTimer: NodeJS.Timeout | undefined;
+  private flushTimer: NodeJS.Timeout | undefined;
+  private settleTimer: NodeJS.Timeout | undefined;
 
   constructor(
-    private readonly state: vscode.Memento,
-    private readonly workspace?: vscode.Memento,
+    private readonly workspace: vscode.Memento,
+    private readonly notify: () => void,
   ) {
-    for (const [language, profile] of workspace?.get<[string, Profile][]>(PROFILE_KEY) ?? []) {
+    for (const [language, profile] of workspace.get<[string, Profile][]>(PROFILE_KEY) ?? []) {
       this.profiles.set(language, profile);
     }
-    const saved = this.state.get<FeedbackStats>(STATE_KEY);
-    if (saved) {
-      this.stats = {
-        shown: saved.shown ?? 0,
-        accepted: saved.accepted ?? 0,
-        partialAccepted: saved.partialAccepted ?? 0,
-        rejected: saved.rejected ?? 0,
-      };
-    }
     this.disposable = vscode.workspace.onDidChangeTextDocument((event) => this.onChange(event));
+  }
+
+  refreshSoon(): void {
+    if (this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      this.notify();
+    }, 750);
   }
 
   preference(language: string): number {
@@ -57,116 +65,182 @@ export class FeedbackTracker implements vscode.Disposable {
 
   forgetPending(): void {
     this.pending = undefined;
+    this.tickets.clear();
+    this.metrics.clearEdit();
+  }
+
+  resetSession(): void {
+    this.forgetPending();
+    this.settle(false);
+    this.stats = emptyStats();
+    this.metrics = new SessionMetrics();
+    this.notify();
   }
 
   async resetProfiles(): Promise<void> {
     this.forgetPending();
+    if (this.recent) this.recent.language = undefined;
     this.profiles.clear();
-    this.dirty = false;
-    await this.workspace?.update(PROFILE_KEY, undefined);
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    await this.workspace.update(PROFILE_KEY, undefined);
+    await this.workspace.update("dsFim.languageFeedback", undefined);
   }
 
-  recordShown(uri: string, texts: string[], offset?: number, language?: string): void {
+  // A returned item is an offer. Only VS Code's post-insertion command confirms acceptance.
+  offer(
+    uri: string,
+    offset: number,
+    texts: string[],
+    language: string | undefined,
+    refresh = false,
+    prefix = "",
+  ): vscode.Command[] {
     const previous = this.pending;
-    const normalized = texts.filter(Boolean).map((text) => text.replaceAll("\r\n", "\n"));
-    if (
+    const now = Date.now();
+    const normalized = texts.map((text) => text.replaceAll("\r\n", "\n"));
+    const same =
       previous &&
-      Date.now() - previous.at < 30000 &&
-      previous.uri === uri &&
-      previous.offset === offset &&
-      previous.texts.length === normalized.length &&
-      normalized.every((text, i) => text === previous.texts[i])
-    )
-      return;
-    if (previous) this.finish("rejected");
-    this.stats.shown += 1;
-    this.pending = { uri, texts: normalized, at: Date.now(), offset, language, typed: false };
-    this.persist();
+      previous.offer.uri === uri &&
+      previous.offer.offset === offset &&
+      now - previous.offer.at < lifetime &&
+      (refresh ||
+        (normalized.length === previous.texts.length && normalized.every((text, i) => previous.texts[i] === text)));
+    const offer: Offer = same ? previous.offer : { uri, offset, at: now, language, partial: false, closed: false };
+    if (!same) this.stats.offered++;
+    this.pending = { offer, texts: normalized };
+    this.refreshSoon();
+    return texts.map((text) => {
+      const id = randomUUID();
+      this.tickets.set(id, {
+        offer,
+        chars: text.slice(prefix.length).replaceAll("\r\n", "\n").length,
+        rawLength: text.length,
+        start: offset,
+      });
+      if (this.tickets.size > 32) this.tickets.delete(this.tickets.keys().next().value!);
+      return { command: CONFIRM_COMPLETION, title: "", arguments: [id] };
+    });
   }
 
-  private finish(outcome: "accepted" | "partialAccepted" | "rejected"): void {
-    const pending = this.pending!;
-    this.pending = undefined;
-    this.stats[outcome]++;
-    const language = pending.language;
-    if (language && this.workspace && Date.now() - pending.at < 30000) {
-      const profile = this.profiles.get(language) ?? { total: 0, positive: 0 };
-      if (profile.total >= 64) {
-        profile.total /= 2;
-        profile.positive /= 2;
-      }
-      profile.total++;
-      if (outcome !== "rejected") profile.positive++;
-      this.profiles.delete(language);
-      this.profiles.set(language, profile);
-      if (this.profiles.size > 24) this.profiles.delete(this.profiles.keys().next().value!);
-      this.dirty = true;
-    }
-    this.persist();
+  confirm(id: unknown): void {
+    const ticket = typeof id === "string" ? this.tickets.get(id) : undefined;
+    if (!ticket || ticket.offer.closed || Date.now() - ticket.offer.at >= lifetime) return;
+    const { offer } = ticket;
+    offer.closed = true;
+    if (this.pending?.offer === offer) this.pending = undefined;
+    if (offer.partial) this.stats.partialEstimated--;
+    this.stats.accepted++;
+    const chars = Math.min(ticket.chars, offer.inserted?.chars ?? ticket.chars);
+    this.metrics.accepted(chars);
+    this.settle(false);
+    this.recent = {
+      uri: offer.uri,
+      at: Date.now(),
+      start: offer.inserted?.start ?? ticket.start,
+      length: offer.inserted?.rawLength ?? ticket.rawLength,
+      chars,
+      language: offer.language,
+    };
+    this.settleTimer = setTimeout(() => this.settle(false), 5000);
+    this.notify();
+  }
+
+  private settle(removed: boolean): void {
+    const recent = this.recent;
+    if (!recent) return;
+    clearTimeout(this.settleTimer);
+    this.recent = undefined;
+    if (removed) this.metrics.removed(recent.chars);
+    this.learn(recent.language, !removed);
+    if (removed) this.notify();
   }
 
   private onChange(event: vscode.TextDocumentChangeEvent): void {
-    const pending = this.pending;
-    if (!pending || event.document.uri.toString() !== pending.uri || !event.contentChanges.length) return;
+    if ((!this.recent && !this.pending) || !event.contentChanges.length) return;
+    const uri = event.document.uri.toString();
     const change = event.contentChanges[0]!;
+    if (this.recent?.uri === uri) {
+      const recent = this.recent;
+      const removed =
+        event.contentChanges.length === 1 &&
+        Date.now() - recent.at <= 5000 &&
+        change.rangeOffset === recent.start &&
+        change.rangeLength === recent.length &&
+        (!change.text || event.reason === vscode.TextDocumentChangeReason.Undo);
+      this.settle(removed);
+    }
+    const pending = this.pending;
+    if (!pending || uri !== pending.offer.uri) return;
+    const { offer } = pending;
     if (
       event.reason ||
       event.contentChanges.length !== 1 ||
       change.text.length > 16384 ||
-      (pending.offset !== undefined && change.rangeOffset !== pending.offset) ||
-      Date.now() - pending.at >= 30000
+      change.rangeOffset !== offer.offset ||
+      Date.now() - offer.at >= lifetime
     ) {
-      return this.forgetPending();
+      this.pending = undefined;
+      return;
     }
     const inserted = change.text.replaceAll("\r\n", "\n");
-    if (!inserted) return this.finish("rejected");
-    const normalized = inserted.trimEnd();
-    if (normalized && pending.texts.some((text) => text.trimEnd() === normalized)) {
-      // Typing the whole suggestion one character at a time is ambiguous.
-      if (pending.typed && inserted.length === 1) return this.forgetPending();
-      return this.finish("accepted");
+    if (pending.texts.includes(inserted)) {
+      offer.inserted = { start: change.rangeOffset, rawLength: change.text.length, chars: inserted.length };
+      this.pending = undefined;
+      return;
     }
-    const remaining = pending.texts.filter((text) => text.startsWith(inserted));
-    if (!remaining.length) return this.finish("rejected");
-    if (/\s$/u.test(inserted) && normalized.length >= 2) return this.finish("partialAccepted");
-    pending.typed = true;
+    const remaining = inserted && pending.texts.filter((text) => text.startsWith(inserted));
+    if (!remaining || !remaining.length || change.rangeLength) {
+      // A different character at the same position is stronger evidence than a new provider call.
+      if (!offer.partial && !change.rangeLength && inserted.length === 1 && /\S/u.test(inserted)) {
+        offer.closed = true;
+        this.stats.diverged++;
+        this.learn(offer.language, false);
+      }
+      this.pending = undefined;
+      return;
+    }
+    if (!offer.partial && /\s$/u.test(inserted) && inserted.trim().length >= 2) {
+      offer.partial = true;
+      this.stats.partialEstimated++;
+      this.notify();
+    }
     pending.texts = remaining.map((text) => text.slice(inserted.length));
-    if (pending.offset !== undefined) pending.offset += change.text.length;
+    offer.offset += change.text.length;
+  }
+
+  private learn(language: string | undefined, positive: boolean): void {
+    if (!language) return;
+    const profile = this.profiles.get(language) ?? { total: 0, positive: 0 };
+    if (profile.total >= 64) {
+      profile.total /= 2;
+      profile.positive /= 2;
+    }
+    profile.total++;
+    if (positive) profile.positive++;
+    this.profiles.delete(language);
+    this.profiles.set(language, profile);
+    if (this.profiles.size > 24) this.profiles.delete(this.profiles.keys().next().value!);
+    if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 1000);
   }
 
   getStats(): FeedbackStats {
     return { ...this.stats };
   }
 
-  acceptanceRate(): number {
-    const total = this.stats.accepted + this.stats.partialAccepted + this.stats.rejected;
-    return total === 0 ? 0 : (this.stats.accepted + this.stats.partialAccepted) / total;
-  }
-
   dispose(): void {
+    clearTimeout(this.refreshTimer);
     this.disposable.dispose();
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flush();
-    }
+    this.settle(false);
+    if (this.flushTimer) this.flush();
   }
 
   private flush(): void {
-    void this.state.update(STATE_KEY, { ...this.stats });
-    if (this.dirty) {
-      this.dirty = false;
-      void this.workspace?.update(
-        PROFILE_KEY,
-        Array.from(this.profiles, ([id, profile]) => [id, { ...profile }]),
-      );
-    }
-  }
-
-  private persist(): void {
-    if (this.flushTimer) return;
-    this.flushTimer = setTimeout(() => {
-      this.flushTimer = undefined;
-      this.flush();
-    }, 1000);
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    void this.workspace.update(
+      PROFILE_KEY,
+      Array.from(this.profiles, ([id, profile]) => [id, { ...profile }]),
+    );
   }
 }

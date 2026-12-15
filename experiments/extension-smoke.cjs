@@ -37,6 +37,7 @@ async function main() {
     const choices = ["list", "remote-model"];
     let src = "const answer = ";
     const changes = [];
+    let copied, lastItem;
     const doc = {
       uri: { fsPath: "/app/main.ts", scheme: "file", toString: () => "/app/main.ts" },
       fileName: "/app/main.ts",
@@ -47,6 +48,14 @@ async function main() {
       getText: (range) => src.slice(range.start, range.end),
     };
     const fake = {
+      env: {
+        clipboard: {
+          writeText: async (text) => {
+            copied = text;
+          },
+        },
+      },
+      TextDocumentChangeReason: { Undo: 1, Redo: 2 },
       EventEmitter: class {
         event = event;
         fire = noop;
@@ -59,7 +68,8 @@ async function main() {
         }
       },
       InlineCompletionItem: class {
-        constructor(text) {
+        constructor(text, range, command) {
+          this.command = command;
           this.insertText = text;
         }
       },
@@ -107,6 +117,7 @@ async function main() {
         registerCodeActionsProvider: event,
       },
       window: {
+        showInformationMessage: noop,
         createOutputChannel: () => ({ appendLine: console.log, ...disposable }),
         createStatusBarItem: () => ({ show: noop, ...disposable }),
         activeTextEditor: { document: doc, selections: [{}], selection: { isEmpty: true, active: src.length } },
@@ -191,7 +202,83 @@ async function main() {
         { triggerKind: 1 },
         { onCancellationRequested: event },
       );
+      lastItem = result?.[0];
       assert.equal(result?.[0]?.insertText, char === "4" ? "2;" : ";");
+    }
+    if (process.argv.includes("--bench-feedback")) {
+      assert.ok(global.gc, "Use node --expose-gc");
+      // Replay identical edits against a warm cache. Do not send anything to a real service.
+      view.visible = false;
+      const replay = async () => {
+        for (const [replace, text] of [
+          [2, ""],
+          [0, "4"],
+          [0, "2"],
+        ]) {
+          const rangeOffset = src.length - replace;
+          src = src.slice(0, rangeOffset) + text;
+          doc.version++;
+          fake.window.activeTextEditor.selection.active = src.length;
+          for (const listener of changes)
+            listener({ document: doc, contentChanges: [{ rangeOffset, rangeLength: replace, text }] });
+          const result = await provider.provideInlineCompletionItems(
+            doc,
+            src.length,
+            { triggerKind: 0 },
+            { onCancellationRequested: event },
+          );
+          assert.ok(result?.length);
+        }
+      };
+      for (let i = 0; i < 1000; i++) await replay();
+      global.gc();
+      const heap = process.memoryUsage().heapUsed;
+      const start = process.cpuUsage();
+      const startRequests = requests.length;
+      const loops = 5000;
+      for (let i = 0; i < loops; i++) await replay();
+      const cpu = process.cpuUsage(start);
+      global.gc();
+      console.log({
+        version: manifest.version,
+        edits: loops * 3,
+        cpuUsPerEdit: (cpu.user + cpu.system) / (loops * 3),
+        heapDeltaKiB: Math.round((process.memoryUsage().heapUsed - heap) / 1024),
+        network: requests.length - startRequests,
+      });
+      return;
+    }
+    if (commands.has("dsFim.copyMetrics")) {
+      const report = async () => {
+        await commands.get("dsFim.copyMetrics")();
+        assert.doesNotMatch(copied, /sk-synthetic|main\.ts|const answer|remote-model/);
+        return JSON.parse(copied);
+      };
+      const before = await report();
+      assert.equal(before.metrics.requests, 4);
+      assert.equal(before.metrics.reuses, 2);
+      assert.equal(before.metrics.first.count, 2);
+      assert.equal(before.feedback.accepted, 0);
+      assert.equal(before.feedback.offered, 4);
+      const rangeOffset = src.length;
+      src += ";";
+      doc.version++;
+      for (const listener of changes)
+        listener({ document: doc, contentChanges: [{ rangeOffset, rangeLength: 0, text: ";" }] });
+      assert.equal((await report()).feedback.accepted, 0);
+      await commands.get(lastItem.command.command)(...lastItem.command.arguments);
+      const accepted = await report();
+      assert.equal(accepted.feedback.accepted, 1);
+      assert.equal(accepted.metrics.characters, 1);
+      assert.equal(accepted.metrics.retainedShare, 33.3);
+      doc.version++;
+      src = src.slice(0, -1);
+      for (const listener of changes)
+        listener({ document: doc, reason: 1, contentChanges: [{ rangeOffset, rangeLength: 1, text: "" }] });
+      assert.equal((await report()).metrics.reverted, 1);
+      await commands.get("dsFim.resetMetrics")();
+      assert.equal((await report()).metrics.requests, 0);
+      assert.equal((await report()).feedback.offered, 0);
     }
     if (process.argv.includes("--measure-prefix")) {
       console.log("Requests for one suggestion followed by typing 4 and 2:", requests.length - 3);

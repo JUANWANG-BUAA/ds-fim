@@ -21,7 +21,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const status = new FimStatusBar();
   const keys = new ApiKeyStore(context.secrets);
   const tabs = new TabLru();
-  const engine = new FimEngine(new DynamicFimClient());
+  const feedback = new FeedbackTracker(context.workspaceState, () => hub.ping());
+  const engine = new FimEngine(new DynamicFimClient(feedback));
   const codebase = new CodebaseContext();
   let codebaseWatcher: vscode.FileSystemWatcher | undefined;
   function watchCodebase(): void {
@@ -38,7 +39,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   }
   watchCodebase();
-  const feedback = new FeedbackTracker(context.globalState, context.workspaceState);
   const provider = new DsFimCompletionProvider(engine, keys, status, tabs, output, hub, codebase, feedback);
   const prediction = new NextPrediction(tabs);
   prediction.capture(vscode.window.activeTextEditor);

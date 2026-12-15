@@ -1,6 +1,7 @@
 import type { FimContextMode, FimProviderId } from "@ds-fim/core";
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
+import type { MetricsSnapshot } from "./session-metrics.ts";
 import type { FeedbackStats, FeedbackTracker } from "./feedback.ts";
 import { COMMAND } from "./ids.ts";
 import type { ApiKeyStore } from "./secrets.ts";
@@ -20,6 +21,8 @@ import { type FimStatusBar, type StatusKind } from "./statusBar.ts";
 export const SIDEBAR_VIEW_ID = "dsFim.sidebar";
 const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([
   COMMAND.resetProfiles,
+  COMMAND.resetMetrics,
+  COMMAND.copyMetrics,
   COMMAND.testApiKey,
   COMMAND.selectModel,
   COMMAND.setApiKey,
@@ -43,6 +46,7 @@ export type SidebarSnapshot = Behavior & {
   error: string;
   context: { prompt: number; suffix: number; extras: number; gap: boolean } | null;
   feedback: FeedbackStats;
+  metrics: MetricsSnapshot;
   maxOutputTokens: number;
   maxCandidates: number;
   includeCodebase: boolean;
@@ -65,7 +69,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
     private readonly keys: ApiKeyStore,
     private readonly status: FimStatusBar,
     private readonly completion: DsFimCompletionProvider,
-    private readonly feedback?: FeedbackTracker,
+    private readonly feedback: FeedbackTracker,
   ) {}
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -132,7 +136,8 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
             gap: parts.gap,
           }
         : null,
-      feedback: this.feedback?.getStats() ?? { shown: 0, accepted: 0, partialAccepted: 0, rejected: 0 },
+      feedback: this.feedback.getStats(),
+      metrics: this.feedback.metrics.snapshot(),
       maxOutputTokens: config.maxOutputTokens,
       maxCandidates: config.maxCandidates,
       includeCodebase: config.includeCodebase && config.maxCodebaseFiles > 0 && config.codebaseBudgetChars > 0,
@@ -171,7 +176,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
         await updateSettings({ contextMode: body.value });
       } else if (body.key === "completionLength") {
         if (body.value === "auto" || body.value === "single" || body.value === "multi") {
-          await updateSettings({completionLength: body.value});
+          await updateSettings({ completionLength: body.value });
         }
       } else if (body.key !== "contextMode" && typeof body.value !== "string") {
         await updateSettings({ [body.key]: body.value });
@@ -236,8 +241,6 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     env: vscode.l10n.t("Using DEEPSEEK_API_KEY"),
     project: vscode.l10n.t("Project default"),
     cached: vscode.l10n.t("Cache hit"),
-    rate: vscode.l10n.t("Estimated acceptance"),
-    shown: vscode.l10n.t("Suggestions"),
   };
   const json = (data: unknown) => JSON.stringify(data).replaceAll("<", "\\u003c");
   return `<!doctype html>
@@ -318,7 +321,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       <option value="multi">${tr("Allow multiple lines")}</option>
     </select>
     ${behaviorChecks.map(([key, label]) => `<label class="check"><input type="checkbox" data-setting="${key}">${tr(label)}</label>`).join("")}
-    <p>${tr("Only language counts are saved. Resetting them keeps the overall statistics.")}</p>
+    <p>${tr("Resetting preferences keeps session metrics.")}</p>
     <button data-command="${COMMAND.resetProfiles}">${tr("Reset workspace preferences")}</button>
   </details>
   <details id="advanced">
@@ -330,7 +333,7 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     <p id="lockedHint">${tr("Some values are set by .dsfim.json. Edit that file to change them.")}</p>
   </details>
   <details id="diagnostics">
-    <summary>${tr("Last completion and feedback")}</summary>
+    <summary>${tr("Last completion")}</summary>
     <p id="empty">${tr("No completion has run in this session.")}</p>
     <div class="stats" id="metrics">
       <span>${tr("Total time")}</span><output id="elapsed"></output>
@@ -339,7 +342,33 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
       <span>${tr("Extra context chars")}</span><output id="extras"></output>
     </div>
     <button id="context" data-command="${COMMAND.showContext}">${tr("Show Last Context")}</button>
-    <p id="feedbackStats"></p>
+  </details>
+  <details id="session">
+    <summary>${tr("Session metrics")}</summary>
+    <div class="stats">
+      <span>${tr("Confirmed / offered")}</span><output id="confirmed"></output>
+      <span>${tr("Estimated partials")}</span><output id="partial"></output>
+      <span>${tr("Accepted characters")}</span><output id="characters"></output>
+      <span>${tr("Retained / inserted")}</span><output id="retainedShare"></output>
+      <span>${tr("Removed within 5 s")}</span><output id="removed"></output>
+    </div>
+    <p>${tr("Automatic suggestions · P50 / P95")}</p>
+    <div class="stats">
+      <span>${tr("First available")}</span><output id="first"></output>
+      <span>${tr("Final result")}</span><output id="final"></output>
+      <span>${tr("Samples · first / final")}</span><output id="samples"></output>
+    </div>
+    <p>${tr("Network and reuse")}</p>
+    <div class="stats">
+      <span>${tr("Requests / edits")}</span><output id="requests"></output>
+      <span>${tr("Requests per 100 edits")}</span><output id="per100"></output>
+      <span>${tr("Reused / cached")}</span><output id="reuse"></output>
+      <span>${tr("Input / output tokens")}</span><output id="tokens"></output>
+      <span>${tr("Tokens per 1k retained chars")}</span><output id="efficiency"></output>
+    </div>
+    <p>${tr("Local only. Timing ends at delivery to VS Code. Missing usage reports can undercount tokens.")}</p>
+    <button data-command="${COMMAND.copyMetrics}">${tr("Copy metrics as JSON")}</button>
+    <button data-command="${COMMAND.resetMetrics}">${tr("Reset session metrics")}</button>
   </details>
   <button id="settings" data-command="${COMMAND.openSettings}">${tr("Open Settings")}</button>
   <script nonce="${nonce}">
@@ -387,10 +416,21 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
         for (const key of ["prompt","suffix","extras"]) byId(key).textContent = state.context[key];
       }
       const fb = state.feedback;
-      const accepted = fb.accepted + fb.partialAccepted;
-      const count = accepted + fb.rejected;
-      const rate = count ? Math.round(100 * accepted / count) + "%" : "—";
-      byId("feedbackStats").textContent = text.shown + " " + fb.shown + " · " + text.rate + " " + rate;
+      const m = state.metrics;
+      const timing = sample => sample.count ? sample.p50 + " / " + sample.p95 + " ms" : "—";
+      byId("confirmed").textContent = fb.accepted + " / " + fb.offered;
+      byId("partial").textContent = fb.partialEstimated;
+      byId("characters").textContent = m.characters;
+      byId("retainedShare").textContent = m.retainedShare === null ? "—" : m.retainedShare + "%";
+      byId("removed").textContent = m.reverted;
+      byId("first").textContent = timing(m.first);
+      byId("final").textContent = timing(m.final);
+      byId("samples").textContent = m.first.count + " / " + m.final.count;
+      byId("requests").textContent = m.requests + " / " + m.edits;
+      byId("per100").textContent = m.requestsPer100 ?? "—";
+      byId("reuse").textContent = m.reuses + " / " + m.hits;
+      byId("tokens").textContent = m.usageReports ? m.promptTokens + " / " + m.outputTokens : "—";
+      byId("efficiency").textContent = m.tokensPer1000 ?? "—";
     }
     for (const button of document.querySelectorAll("[data-command]")) {
       button.addEventListener("click", () => vscode.postMessage({type:"command", command:button.dataset.command}));
