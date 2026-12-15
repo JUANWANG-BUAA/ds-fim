@@ -22,7 +22,9 @@ async function main() {
     for await (const chunk of req) payload += chunk;
     requests.push(JSON.parse(payload));
     res.writeHead(200, { "Content-Type": "text/event-stream" });
-    res.end('data: {"choices":[{"text":"42;","finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    const prompt = requests.at(-1).prompt;
+    const text = prompt.endsWith("= 42") ? ";" : prompt.endsWith("= 4") ? "2;" : "42;";
+    res.end("data: " + JSON.stringify({ choices: [{ text, finish_reason: "stop" }] }) + "\n\ndata: [DONE]\n\n");
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -33,7 +35,8 @@ async function main() {
     const commands = new Map();
     let provider, sidebar;
     const choices = ["list", "remote-model"];
-    const src = "const answer = ";
+    let src = "const answer = ";
+    const changes = [];
     const doc = {
       uri: { fsPath: "/app/main.ts", scheme: "file", toString: () => "/app/main.ts" },
       fileName: "/app/main.ts",
@@ -83,7 +86,10 @@ async function main() {
         onDidChangeWorkspaceFolders: event,
         onDidGrantWorkspaceTrust: event,
         onDidChangeConfiguration: event,
-        onDidChangeTextDocument: event,
+        onDidChangeTextDocument: (listener) => {
+          changes.push(listener);
+          return disposable;
+        },
         createFileSystemWatcher: () => ({ onDidChange: event, onDidCreate: event, onDidDelete: event, ...disposable }),
       },
       commands: {
@@ -105,6 +111,7 @@ async function main() {
         createStatusBarItem: () => ({ show: noop, ...disposable }),
         activeTextEditor: { document: doc, selections: [{}], selection: { isEmpty: true, active: src.length } },
         onDidChangeActiveTextEditor: event,
+        onDidChangeTextEditorSelection: event,
         registerWebviewViewProvider: (_, s) => {
           sidebar = s;
           return disposable;
@@ -170,6 +177,27 @@ async function main() {
       assert.ok(requests.at(-1).prompt.endsWith(src));
     }
     assert.equal(requests.length, 4);
+    for (const char of "42") {
+      const rangeOffset = src.length;
+      src += char;
+      doc.version++;
+      fake.window.activeTextEditor.selection.active = src.length;
+      for (const listener of changes) {
+        listener({ document: doc, contentChanges: [{ rangeOffset, rangeLength: 0, text: char }] });
+      }
+      const result = await provider.provideInlineCompletionItems(
+        doc,
+        src.length,
+        { triggerKind: 1 },
+        { onCancellationRequested: event },
+      );
+      assert.equal(result?.[0]?.insertText, char === "4" ? "2;" : ";");
+    }
+    if (process.argv.includes("--measure-prefix")) {
+      console.log("Requests for one suggestion followed by typing 4 and 2:", requests.length - 3);
+    } else {
+      assert.equal(requests.length, 4, "matching input should not send another HTTP request");
+    }
     console.log(
       "Smoke OK",
       manifest.version,

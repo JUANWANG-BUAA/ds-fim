@@ -1,5 +1,6 @@
 import { createFimClient } from "@ds-fim/core";
 import * as vscode from "vscode";
+import type { NextPrediction } from "./next-prediction.ts";
 import type { FeedbackTracker } from "./feedback.ts";
 import { COMMAND, EXTENSION_ID } from "./ids.ts";
 import { redactSecrets } from "./redact.ts";
@@ -20,6 +21,7 @@ export function registerCommands(
   output: vscode.OutputChannel,
   hub: UiHub,
   feedback: FeedbackTracker,
+  prediction: NextPrediction,
 ): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(COMMAND.showMenu, () => showStatusMenu(keys, status)),
@@ -171,9 +173,11 @@ export function registerCommands(
         ),
       );
     }),
-    vscode.commands.registerCommand(COMMAND.suggestNextEdit, () =>
-      vscode.commands.executeCommand("editor.action.quickFix"),
-    ),
+    vscode.commands.registerCommand(COMMAND.suggestNextEdit, () => prediction.suggest()),
+    vscode.commands.registerCommand(COMMAND.resetProfiles, async () => {
+      await feedback.resetProfiles();
+      void vscode.window.showInformationMessage(vscode.l10n.t("Workspace completion preferences reset."));
+    }),
     vscode.commands.registerCommand(COMMAND.suggestTestFile, () =>
       vscode.commands.executeCommand("editor.action.sourceAction"),
     ),

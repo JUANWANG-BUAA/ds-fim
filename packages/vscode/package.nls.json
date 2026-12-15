@@ -74,5 +74,11 @@
   "walkthrough.try.alt": "Prefix, fill, and suffix",
   "walkthrough.settings.title": "Tune context and output",
   "walkthrough.settings.description": "Open the native Settings editor to change input budget, extra tabs, and max output tokens.\n[Open DeepSeek FIM Settings](command:dsFim.openSettings)\nThe **DeepSeek FIM** icon on the Activity Bar opens a control panel. You can also click **DS FIM** in the status bar.",
-  "walkthrough.settings.alt": "Settings groups"
+  "walkthrough.settings.alt": "Settings groups",
+  "config.reuseSuggestions": "Reuse the rest of a matching suggestion while typing. Requires a positive cache TTL.",
+  "config.adaptiveDebounce": "Adjust the automatic delay to typing speed. A zero base delay stays zero.",
+  "config.completionLength": "Choose auto, single line or multiple lines. Configured line and token limits still apply.",
+  "config.personalize": "Use per-language acceptance counts in this workspace to tune automatic timing and length locally.",
+  "config.predictEdits": "Suggest one matching identifier change on demand, with a preview. Runs locally.",
+  "command.resetProfiles": "Reset Workspace Completion Preferences"
 }

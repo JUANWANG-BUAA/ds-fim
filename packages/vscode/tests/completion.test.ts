@@ -7,6 +7,8 @@ import * as vscode from "vscode";
 import { pauseReason, syncStatus } from "../src/statusBar.ts";
 import { collectInput } from "../src/workspace.ts";
 import { CodebaseContext } from "../src/codebase-context.ts";
+import { Continuation, TypingCadence, planLength } from "../src/adaptive.ts";
+import { NextPrediction } from "../src/next-prediction.ts";
 import { TabLru } from "../src/tab-lru.ts";
 import { DsFimCompletionProvider } from "../src/provider.ts";
 import {
@@ -50,6 +52,7 @@ vi.mock("vscode", () => ({
   workspace: {
     isTrusted: true,
     textDocuments: mock.docs,
+    asRelativePath: (uri: vscode.Uri) => uri.fsPath,
     workspaceFolders: mock.folders,
     getWorkspaceFolder: (uri: { fsPath: string }) => ({ uri: { fsPath: uri.fsPath.split("/").slice(0, 2).join("/") } }),
     getConfiguration: () => ({
@@ -327,5 +330,193 @@ describe("editor state", () => {
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+  });
+});
+
+function edit(doc: vscode.TextDocument, rangeOffset: number, text: string, rangeLength = 0) {
+  const before = doc.getText();
+  const after = before.slice(0, rangeOffset) + text + before.slice(rangeOffset + rangeLength);
+  Object.assign(doc, {
+    version: doc.version + 1,
+    getText: vi.fn((range?: vscode.Range) => after.slice(range?.start.character, range?.end.character)),
+    positionAt: (n: number) => ({ line: 0, character: Math.min(n, after.length) }),
+  });
+  return { document: doc, contentChanges: [{ rangeOffset, rangeLength, text }] } as vscode.TextDocumentChangeEvent;
+}
+
+describe("adaptive completion", () => {
+  it("continues a matching candidate before reading more context or waiting", async () => {
+    const complete = vi.fn(async () => ({ text: "calculateAnswer();", finishReason: "stop" as const }));
+    const { run, provider, doc, pos } = setupProvider(complete);
+    await run();
+    for (const char of "calculate") {
+      provider.onEdit(edit(doc, pos.character, char));
+      Object.assign(pos, { character: pos.character + 1 });
+      const items = await run(1);
+      expect(items?.[0]?.insertText).toBe("calculateAnswer();".slice(pos.character - "export const answer = ".length));
+      expect(doc.getText).not.toHaveBeenCalled();
+    }
+    expect(complete).toHaveBeenCalledTimes(1);
+    provider.onEdit(edit(doc, pos.character, "X"));
+    Object.assign(pos, { character: pos.character + 1 });
+    await run();
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+  it("filters multiple candidates and accounts for raw CRLF offsets", () => {
+    const doc = document("/app/a.ts", "a");
+    const tails = new Continuation();
+    tails.remember(doc, 1, ["b\ncd", "e", "b\ncf"], DEFAULT_FIM_CONFIG);
+    tails.advance(edit(doc, 1, "b\r\nc"));
+    expect(tails.get(doc, 5, DEFAULT_FIM_CONFIG)).toEqual(["d", "f"]);
+    tails.advance(edit(doc, 5, "f"));
+    expect(tails.get(doc, 6, DEFAULT_FIM_CONFIG)).toBeUndefined();
+  });
+  it.each(["zero", "undo", "expiry", "version", "position", "model", "replace", "multicursor"])(
+    "invalidates on %s",
+    (reason) => {
+      vi.useFakeTimers();
+      const doc = document("/app/a.ts", "xxx");
+      const config = { ...DEFAULT_FIM_CONFIG, cacheTtlMs: reason === "zero" ? 0 : 100 };
+      const tails = new Continuation();
+      tails.remember(doc, 1, ["abc"], config);
+      const event = edit(doc, 1, "a", reason === "replace" ? 1 : 0);
+      if (reason === "undo") Object.assign(event, { reason: 1 });
+      if (reason === "multicursor")
+        Object.assign(event, { contentChanges: [...event.contentChanges, ...event.contentChanges] });
+      if (reason === "version") Object.assign(doc, { version: 3 });
+      tails.advance(event);
+      if (reason === "expiry") vi.advanceTimersByTime(101);
+      expect(
+        tails.get(doc, reason === "position" ? 1 : 2, reason === "model" ? { ...config, model: "other" } : config),
+      ).toBeUndefined();
+    },
+  );
+  it("waits longer for bursts, resets after pauses or pasted text and respects zero", () => {
+    const doc = document("/app/a.ts", "");
+    const cadence = new TypingCadence();
+    cadence.observe(edit(doc, 0, "a"), 1000);
+    expect(cadence.delay(90, 0, 1000)).toBe(90);
+    cadence.observe(edit(doc, 1, "b"), 1040);
+    expect(cadence.delay(90, 0, 1040)).toBe(150);
+    expect(cadence.delay(0, -1, 1040)).toBe(0);
+    expect(cadence.delay(90, 0, 2500)).toBe(90);
+    cadence.observe(edit(doc, 2, "c"), 2500);
+    cadence.observe(edit(doc, 3, "d"), 2800);
+    expect(cadence.delay(90, 0, 2800)).toBe(54);
+    cadence.observe(edit(doc, 4, "paste"), 2900);
+    expect(cadence.delay(90, 0, 2900)).toBe(90);
+  });
+  it("preserves manual and block budgets and only narrows ambiguous contexts for low acceptance", () => {
+    const plan = (text: string, automatic = true, preference = 0) =>
+      planLength(DEFAULT_FIM_CONFIG, "auto", automatic, { text, cursorOffset: text.length }, preference);
+    for (const text of ["def f():", "if (x) {", "  ", "items = ["]) expect(plan(text)).toBe(DEFAULT_FIM_CONFIG);
+    expect(plan("return ", false)).toBe(DEFAULT_FIM_CONFIG);
+    expect(plan("object.").maxCompletionLines).toBe(1);
+    expect(plan("some_call()", true, -1).maxCompletionLines).toBe(1);
+    expect(plan("some_call()")).toBe(DEFAULT_FIM_CONFIG);
+    expect(
+      planLength({ ...DEFAULT_FIM_CONFIG, maxOutputTokens: 20 }, "single", false, { text: "", cursorOffset: 0 })
+        .maxOutputTokens,
+    ).toBe(20);
+  });
+  it("limits both automatic API output and the actual suggestion", async () => {
+    mock.config.set("debounceMs", 0);
+    const complete = vi.fn(async (req: FimClientRequest) => ({ text: "42;\nmore();", finishReason: "stop" as const }));
+    const { run } = setupProvider(complete);
+    expect((await run(1))?.[0]?.insertText).toBe("42;");
+    expect(complete.mock.calls[0]![0].maxTokens).toBe(64);
+    expect(complete.mock.calls[0]![0].stop).toContain("\n");
+    expect((await run())?.[0]?.insertText).toContain("more");
+  });
+  it("does not flash a hidden second line in streaming mode", async () => {
+    mock.config.set("completionLength", "single");
+    mock.config.set("streamingGhost", true);
+    const { run, provider } = setupProvider(async (req) => {
+      req.onDelta?.("42;\r\nextra");
+      req.onDelta?.("never");
+      return { text: "42;\r\nextra", finishReason: "stop" };
+    });
+    expect((await run())?.[0]?.insertText).toBe("42;");
+    provider.reset();
+  });
+});
+
+describe("local next edit", () => {
+  function prepare(text = "obj.count; other.count; obj.count; obj.counter") {
+    const doc = document("/app/main.ts", text);
+    const editor = { document: doc, selections: [{}], selection: { active: doc.positionAt(9) } } as vscode.TextEditor;
+    const replace = vi.fn();
+    const showTextDocument = vi.fn(async () => ({
+      document: doc,
+      edit: async (fn: any) => {
+        fn({ replace });
+        return true;
+      },
+    }));
+    Object.assign(vscode.window, { activeTextEditor: editor, showTextDocument });
+    const tabs = new TabLru();
+    const prediction = new NextPrediction(tabs);
+    prediction.capture(editor);
+    prediction.observe(edit(doc, 4, "s", 5));
+    prediction.observe(edit(doc, 5, "ize"));
+    return { doc, prediction, replace, tabs, showTextDocument };
+  }
+  it("ranks the same receiver first and applies only the selected occurrence", async () => {
+    const { prediction, replace } = prepare();
+    mock.pick.mockImplementationOnce(async (items) => {
+      expect(items).toHaveLength(2);
+      expect(items[0].range.start.character).toBe(27);
+      return items[0];
+    });
+    await prediction.suggest();
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace.mock.calls[0]![1]).toBe("size");
+  });
+  it("does not interpret typing a new identifier or undo as a rename", async () => {
+    const doc = document("/app/main.ts", "count; count");
+    const editor = { document: doc, selections: [{}], selection: { active: doc.positionAt(12) } } as vscode.TextEditor;
+    Object.assign(vscode.window, { activeTextEditor: editor });
+    const prediction = new NextPrediction(new TabLru());
+    prediction.capture(editor);
+    prediction.observe(edit(doc, 12, "er"));
+    await prediction.suggest();
+    prediction.capture(editor);
+    prediction.observe({ ...edit(doc, 12, "", 2), reason: 1 });
+    await prediction.suggest();
+    expect(mock.pick).not.toHaveBeenCalled();
+    expect(mock.commands).toHaveBeenCalledTimes(2);
+  });
+  it("keeps cancellation side-effect free", async () => {
+    const { prediction, showTextDocument } = prepare();
+    mock.pick.mockResolvedValueOnce(undefined);
+    await prediction.suggest();
+    expect(showTextDocument).not.toHaveBeenCalled();
+    expect(mock.commands).not.toHaveBeenCalled();
+  });
+  it("rechecks document versions before writing", async () => {
+    const { prediction, doc, replace } = prepare();
+    const warning = vi.fn();
+    Object.assign(vscode.window, { showWarningMessage: warning });
+    mock.pick.mockImplementationOnce(async (items) => {
+      edit(doc, 0, "!");
+      return items[0];
+    });
+    await prediction.suggest();
+    expect(warning).toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+  it("excludes other roots and sensitive tabs, and honors Fast mode", async () => {
+    const { prediction, tabs } = prepare("obj.count");
+    for (const path of ["/app/other.ts", "/other/external.ts", "/app/.env"])
+      tabs.touch(document(path, "obj.count").uri.toString());
+    mock.pick.mockImplementationOnce(async (items) => {
+      expect(items.map((item: any) => item.doc.fileName)).toEqual(["/app/other.ts"]);
+    });
+    await prediction.suggest();
+    expect(mock.pick).toHaveBeenCalledTimes(1);
+    mock.config.set("contextMode", "fast");
+    invalidateConfig();
+    await prediction.suggest();
+    expect(mock.commands).toHaveBeenCalledWith("editor.action.quickFix");
   });
 });

@@ -74,5 +74,11 @@
   "walkthrough.try.alt": "前缀、填空、后缀",
   "walkthrough.settings.title": "调节上下文和输出",
   "walkthrough.settings.description": "在原生设置里调整输入预算、额外标签页和最大输出 token。\n[打开 DeepSeek FIM 设置](command:dsFim.openSettings)\n左侧活动栏的 **DeepSeek FIM** 图标会打开控制台。也可以点击状态栏的 **DS FIM**。",
-  "walkthrough.settings.alt": "设置分组"
+  "walkthrough.settings.alt": "设置分组",
+  "config.reuseSuggestions": "继续输入与灰字相同的前缀时复用剩余内容。缓存有效期为零时停用。",
+  "config.adaptiveDebounce": "按打字节奏调整自动补全等待时间。基础延迟为零时始终不等待。",
+  "config.completionLength": "自动判断、限单行或允许多行。始终遵守行数及输出 token 上限。",
+  "config.personalize": "在本工作区按语言统计采纳情况，用于微调自动补全等待时间与长度。",
+  "config.predictEdits": "按需在本机预测下一处同名标识符修改，确认预览后仅修改一处。",
+  "command.resetProfiles": "重置本工作区补全偏好"
 }

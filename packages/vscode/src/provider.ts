@@ -1,25 +1,33 @@
 import { FimEngine, wait, type ContextParts, type CompleteRequest, type CompleteOk } from "@ds-fim/core";
 import * as vscode from "vscode";
+import { Continuation, TypingCadence, planLength } from "./adaptive.ts";
 import type { CodebaseContext } from "./codebase-context.ts";
 import type { FeedbackTracker } from "./feedback.ts";
 import { redactSecrets } from "./redact.ts";
-import { isDebugContext, isEnabled, readFimConfig } from "./settings.ts";
+import { isDebugContext, isEnabled, readBehavior, readFimConfig } from "./settings.ts";
 import type { ApiKeyStore } from "./secrets.ts";
 import { pauseReason, type FimStatusBar } from "./statusBar.ts";
 import type { TabLru } from "./tab-lru.ts";
 import type { UiHub } from "./ui-hub.ts";
 import { collectInput } from "./workspace.ts";
 
-type StreamSession = {
+type Origin = {
+  offset: number;
+  automatic: boolean;
+  config: CompleteRequest["config"];
+};
+type StreamSession = Origin & {
   document: vscode.TextDocument;
   version: number;
-  offset: number;
   selected: string | undefined;
   accumulated: string;
+  ended?: boolean;
   expires: number;
 };
 
 export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvider {
+  private readonly continuation = new Continuation();
+  private readonly cadence = new TypingCadence();
   private inflight: AbortController | undefined;
   private streamSession: StreamSession | undefined;
   private streamRefreshTimer: NodeJS.Timeout | undefined;
@@ -60,11 +68,24 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     }
   }
 
-  reset(): void {
+  onEdit(event: vscode.TextDocumentChangeEvent): void {
     this.cancel();
+    this.continuation.advance(event);
+    if (readBehavior().adaptiveDebounce) this.cadence.observe(event);
+  }
+
+  changeEditor(): void {
+    this.cancel();
+    this.cadence.reset();
+    this.continuation.clear();
+    this.feedback?.forgetPending();
+    this.lastCompletionTexts = [];
+  }
+
+  reset(): void {
+    this.changeEditor();
     this.engine.clearCache();
     this.lastParts = undefined;
-    this.lastCompletionTexts = [];
     this.lastLatencyMs = undefined;
     this.lastUsage = undefined;
     this.lastCacheHit = false;
@@ -86,7 +107,7 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     const reason = pauseReason(document);
     const enabled = isEnabled();
     if (!enabled || reason) {
-      this.cancel();
+      this.changeEditor();
       if (enabled) this.status.set("paused", reason);
       else this.status.set("disabled");
       this.hub.ping();
@@ -94,6 +115,9 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     }
 
     const config = readFimConfig();
+    const behavior = readBehavior();
+    const automatic = context.triggerKind === vscode.InlineCompletionTriggerKind.Automatic;
+    const preference = behavior.personalize ? (this.feedback?.preference(document.languageId) ?? 0) : 0;
     const offset = document.offsetAt(position);
     const version = document.version;
     const selection = context.selectedCompletionInfo;
@@ -113,13 +137,32 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     }
 
     this.cancel();
+    if (selection || !behavior.reuseSuggestions) this.continuation.clear();
+    const remaining = this.continuation.get(document, offset, config);
+    if (remaining) {
+      const notify = !this.lastCacheHit || this.lastUsage !== undefined;
+      this.lastCompletionTexts = remaining;
+      this.lastLatencyMs = Date.now() - started;
+      this.lastUsage = undefined;
+      this.lastCacheHit = true;
+      if (notify) {
+        this.status.setMetrics(vscode.l10n.t("Reused suggestion") + " · " + this.lastLatencyMs + "ms");
+        this.status.set("idle");
+        this.hub.ping();
+      }
+      return remaining.map(item);
+    }
+    const origin = { offset: selection ? document.offsetAt(range.start) : offset, automatic, config };
     const controller = new AbortController();
     this.inflight = controller;
     const signal = controller.signal;
     const subscription = token.onCancellationRequested(() => controller.abort());
     const stale = () => signal.aborted || document.version !== version || this.inflight !== controller;
     try {
-      if (context.triggerKind === vscode.InlineCompletionTriggerKind.Automatic) await wait(config.debounceMs, signal);
+      if (automatic) {
+        const delay = behavior.adaptiveDebounce ? this.cadence.delay(config.debounceMs, preference) : config.debounceMs;
+        if (delay) await wait(delay, signal);
+      }
       if (stale()) return null;
       const apiKey = await this.keys.get();
       if (stale()) return null;
@@ -140,9 +183,10 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
       if (stale()) return null;
       this.status.set("loading");
       this.hub.ping();
-      const request: CompleteRequest = { input, config, apiKey, signal };
+      const planned = planLength(config, behavior.completionLength, automatic, input, preference);
+      const request: CompleteRequest = { input, config: planned, apiKey, signal };
       if (config.streamingGhost && config.maxCandidates === 1) {
-        const session = { document, version, offset, selected, accumulated: "", expires: Infinity };
+        const session = { ...origin, document, version, offset, selected, accumulated: "", expires: Infinity };
         this.streamSession = session;
         const initial = await this.startStreaming(request, session, started);
         return !stale() && initial ? [item(initial)] : null;
@@ -167,7 +211,7 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
         this.failure("empty", "No suggestions");
         return null;
       }
-      this.record(document, items, started, selected);
+      this.record(document, items, started, origin, selected);
       return items.map((result) => item(result.text));
     } catch (error) {
       if (!stale()) this.failure("unknown", String(error));
@@ -193,14 +237,29 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
     this.hub.ping();
   }
 
-  private record(document: vscode.TextDocument, items: CompleteOk[], started: number, selected?: string): void {
+  private record(
+    document: vscode.TextDocument,
+    items: CompleteOk[],
+    started: number,
+    origin: Origin,
+    selected?: string,
+  ): void {
     const first = items[0]!;
     this.lastParts = first.parts;
     this.lastLatencyMs = Date.now() - started;
     this.lastUsage = first.usage;
     this.lastCacheHit = first.cacheHit;
     this.lastCompletionTexts = items.map((item) => (selected ?? "") + item.text);
-    this.feedback?.recordShown(document.uri.toString(), this.lastCompletionTexts);
+    const behavior = readBehavior();
+    if (selected === undefined && behavior.reuseSuggestions) {
+      this.continuation.remember(document, origin.offset, this.lastCompletionTexts, origin.config);
+    }
+    this.feedback?.recordShown(
+      document.uri.toString(),
+      this.lastCompletionTexts,
+      origin.offset,
+      behavior.personalize && origin.automatic && selected === undefined ? document.languageId : undefined,
+    );
     const metrics = [
       "total " + this.lastLatencyMs + "ms",
       "cache " + first.cacheHit,
@@ -226,6 +285,15 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
       request.signal.addEventListener("abort", abort, { once: true });
       request.onDelta = (delta) => {
         if (!current()) return;
+        if (request.config.maxCompletionLines === 1) {
+          if (session.ended) return;
+          const end = delta.search(/[\r\n]/);
+          if (end >= 0) {
+            session.ended = true;
+            delta = delta.slice(0, end);
+          }
+          if (!delta) return;
+        }
         session.accumulated += delta;
         resolve(session.accumulated);
         this.scheduleStreamRefresh(session);
@@ -242,7 +310,7 @@ export class DsFimCompletionProvider implements vscode.InlineCompletionItemProvi
           const changed = session.accumulated && session.accumulated !== result.text;
           session.accumulated = result.text;
           session.expires = Date.now() + request.config.cacheTtlMs;
-          this.record(session.document, [result], started, session.selected);
+          this.record(session.document, [result], started, session, session.selected);
           resolve(result.text);
           if (changed) this.scheduleStreamRefresh(session);
         })

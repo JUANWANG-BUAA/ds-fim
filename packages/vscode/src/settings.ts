@@ -42,6 +42,27 @@ function readExtraHeaders(): Record<string, string> {
 
 let projectConfigWarningShown = false;
 let config: FimConfig | undefined;
+export type Behavior = {
+  reuseSuggestions: boolean;
+  adaptiveDebounce: boolean;
+  completionLength: "auto" | "single" | "multi";
+  personalize: boolean;
+  predictEdits: boolean;
+};
+let behavior: Behavior | undefined;
+
+export function readBehavior(): Behavior {
+  if (behavior) return behavior;
+  const cfg = vscode.workspace.getConfiguration("dsFim");
+  const length = cfg.get<string>("completionLength", "auto");
+  return (behavior = {
+    reuseSuggestions: cfg.get("reuseSuggestions", true),
+    adaptiveDebounce: cfg.get("adaptiveDebounce", true),
+    completionLength: length === "single" || length === "multi" ? length : "auto",
+    personalize: cfg.get("personalize", true),
+    predictEdits: cfg.get("predictEdits", true),
+  });
+}
 let projectModel: string | undefined;
 let projectFields: string[] = [];
 let modelState: vscode.Memento | undefined;
@@ -53,6 +74,7 @@ export function initModelState(state: vscode.Memento): void {
 
 export function invalidateConfig(): void {
   config = undefined;
+  behavior = undefined;
   projectModel = undefined;
 }
 
@@ -253,6 +275,11 @@ export async function updateSettings(values: Record<string, unknown>): Promise<v
   const cfg = vscode.workspace.getConfiguration("dsFim");
   const allowed = new Set([
     "contextMode",
+    "completionLength",
+    "adaptiveDebounce",
+    "reuseSuggestions",
+    "personalize",
+    "predictEdits",
     "maxInputChars",
     "headerChars",
     "extrasBudgetChars",

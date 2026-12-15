@@ -1,4 +1,5 @@
 {
+  "Reused suggestion": "复用上次建议",
   "DeepSeek FIM": "DeepSeek FIM",
   "DeepSeek FIM, {0}": "DeepSeek FIM，{0}",
   "Completions are disabled": "补全已关闭",
@@ -116,5 +117,21 @@
   "$(zap) Fast & Cheap": "$(zap) 快速省量",
   "$(balance) Balanced": "$(balance) 平衡",
   "$(rocket) Quality": "$(rocket) 优先质量",
-  "$(database) Codebase Aware": "$(database) 代码库感知"
+  "$(database) Codebase Aware": "$(database) 代码库感知",
+  "Replace one occurrence of {0} with {1}": "将一处 {0} 替换为 {1}",
+  "Check the context. Enter applies one edit, Esc cancels.": "请核对上下文。按 Enter 修改一处，Esc 取消。",
+  "Edit skipped. Check the document and try again.": "未应用修改，请检查文档后重试。",
+  "Workspace completion preferences reset.": "已重置本工作区补全偏好。",
+  "Reuse matching suggestions": "复用匹配的灰字",
+  "Adapt delay to typing speed": "按打字节奏调整延迟",
+  "Learn from local acceptance counts": "根据本地采纳统计调整补全",
+  "Predict the next edit locally": "在本机预测下一处编辑",
+  "Completion length": "补全长度",
+  "Automatic": "自动判断",
+  "Single line": "限单行",
+  "Allow multiple lines": "允许多行",
+  "Reset workspace preferences": "重置本工作区补全偏好",
+  "$(edit) Suggest Next Edit": "$(edit) 建议下一处编辑",
+  "Completion behavior": "补全行为",
+  "Only language counts are saved. Resetting them keeps the overall statistics.": "偏好只保存分语言计数。重置后保留总体统计。"
 }

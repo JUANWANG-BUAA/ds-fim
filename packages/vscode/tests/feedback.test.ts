@@ -74,3 +74,76 @@ describe("FeedbackTracker", () => {
     expect(stats.rejected).toBe(1);
   });
 });
+
+describe("workspace preferences", () => {
+  function setup() {
+    const data = new Map();
+    const workspace = {
+      get: (key: string) => data.get(key),
+      update: async (key: string, value: unknown) => data.set(key, value),
+    } as never;
+    const tracker = new FeedbackTracker({ get: vi.fn(), update: vi.fn() } as never, workspace);
+    const send = (rangeOffset: number, text: string) =>
+      mock.listeners.at(-1)!({
+        document: { uri: { toString: () => "/private/file.ts" } },
+        contentChanges: [{ rangeOffset, text }],
+      });
+    const show = (language?: string) => tracker.recordShown("/private/file.ts", ["privateValue"], 10, language);
+    return { data, tracker, send, show, workspace };
+  }
+  it("records matching tails once and ignores typing at other offsets", () => {
+    const { tracker, send, show } = setup();
+    show("typescript");
+    show("typescript");
+    send(10, "p");
+    send(11, "rivateValue");
+    show("typescript");
+    send(15, "privateValue");
+    expect(tracker.getStats()).toEqual({ shown: 2, accepted: 1, partialAccepted: 0, rejected: 0 });
+    tracker.dispose();
+  });
+  it("uses automatic samples only, persists per-language counts and resets independently", async () => {
+    const { tracker, data, send, show, workspace } = setup();
+    for (let i = 0; i < 11; i++) {
+      show("typescript");
+      send(10, "privateValue");
+      show("python");
+      send(10, "no");
+    }
+    show();
+    send(10, "privateValue");
+    expect(tracker.preference("typescript")).toBe(0);
+    show("typescript");
+    send(10, "privateValue");
+    show("python");
+    send(10, "no");
+    expect(tracker.preference("typescript")).toBe(1);
+    expect(tracker.preference("python")).toBe(-1);
+    tracker.dispose();
+    expect(data.get("dsFim.languageFeedback")).toEqual([
+      ["typescript", { total: 12, positive: 12 }],
+      ["python", { total: 12, positive: 0 }],
+    ]);
+    const next = new FeedbackTracker({ get: vi.fn(), update: vi.fn() } as never, workspace);
+    expect(next.preference("typescript")).toBe(1);
+    await next.resetProfiles();
+    expect(next.preference("typescript")).toBe(0);
+    expect(data.get("dsFim.languageFeedback")).toBeUndefined();
+    next.dispose();
+  });
+  it("bounds the language history and decays old observations", () => {
+    const { tracker, data, send, show } = setup();
+    for (let i = 0; i < 30; i++) {
+      show("language" + i);
+      send(10, "x");
+    }
+    for (let i = 0; i < 200; i++) {
+      show("typescript");
+      send(10, "privateValue");
+    }
+    tracker.dispose();
+    const profiles = data.get("dsFim.languageFeedback");
+    expect(profiles).toHaveLength(24);
+    expect(profiles.at(-1)[1].total).toBeLessThanOrEqual(64);
+  });
+});

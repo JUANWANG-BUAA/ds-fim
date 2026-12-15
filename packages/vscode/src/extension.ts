@@ -8,9 +8,10 @@ import { DsFimCompletionProvider } from "./provider.ts";
 import { ApiKeyStore } from "./secrets.ts";
 import { initModelState, invalidateConfig, isAutoRetriggerEnabled, isEnabled, readFimConfig } from "./settings.ts";
 import { DsFimSidebarProvider, SIDEBAR_VIEW_ID } from "./sidebar.ts";
-import { FimStatusBar, syncStatus } from "./statusBar.ts";
+import { FimStatusBar, pauseReason, syncStatus } from "./statusBar.ts";
 import { TabLru } from "./tab-lru.ts";
 import { UiHub } from "./ui-hub.ts";
+import { NextPrediction } from "./next-prediction.ts";
 import { NextEditCodeActionProvider } from "./next-edit.ts";
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -37,8 +38,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   }
   watchCodebase();
-  const feedback = new FeedbackTracker(context.globalState);
+  const feedback = new FeedbackTracker(context.globalState, context.workspaceState);
   const provider = new DsFimCompletionProvider(engine, keys, status, tabs, output, hub, codebase, feedback);
+  const prediction = new NextPrediction(tabs);
+  prediction.capture(vscode.window.activeTextEditor);
   const nextEditProvider = new NextEditCodeActionProvider();
   const sidebar = new DsFimSidebarProvider(keys, status, provider, feedback);
 
@@ -48,7 +51,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 
   await syncStatus(status, Boolean(await keys.get()));
-  registerCommands(context, keys, status, provider, output, hub, feedback);
+  registerCommands(context, keys, status, provider, output, hub, feedback, prediction);
   let autoRetriggerTimer: NodeJS.Timeout | undefined;
   const stopTimer = () => {
     clearTimeout(autoRetriggerTimer);
@@ -58,6 +61,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     stopTimer();
     invalidateConfig();
     provider.reset();
+    prediction.reset();
+    prediction.capture(vscode.window.activeTextEditor);
     watchCodebase();
     void keys
       .get()
@@ -101,9 +106,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.registerWebviewViewProvider(SIDEBAR_VIEW_ID, sidebar, {
       webviewOptions: { retainContextWhenHidden: false },
     }),
+    vscode.window.onDidChangeTextEditorSelection(({ textEditor }) => {
+      if (textEditor === vscode.window.activeTextEditor) prediction.capture(textEditor);
+    }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
+      prediction.reset();
+      prediction.capture(editor);
       stopTimer();
-      provider.cancel();
+      provider.changeEditor();
       void keys
         .get()
         .then((key) => syncStatus(status, Boolean(key)))
@@ -116,8 +126,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (event.document !== vscode.window.activeTextEditor?.document || !event.contentChanges.length) return;
       stopTimer();
-      provider.cancel();
-      if (!isEnabled() || !vscode.workspace.isTrusted || !isAutoRetriggerEnabled()) return;
+      if (!isEnabled() || pauseReason(event.document)) return;
+      provider.onEdit(event);
+      prediction.observe(event);
+      if (!isAutoRetriggerEnabled() || event.reason) return;
       if (codebaseWatcher) codebase.touch(event.document.uri);
       if (event.contentChanges.length > 1 || event.contentChanges[0]!.text.length > 4096) return;
       const inserted = event.contentChanges[0]!.text;
@@ -130,6 +142,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
       // The editor may schedule the real provider after the change event.
+      const cursor = event.contentChanges[0]!.rangeOffset + inserted.length;
       const lastCall = provider.callCount;
       const version = event.document.version;
       autoRetriggerTimer = setTimeout(() => {
@@ -137,7 +150,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         if (
           provider.callCount !== lastCall ||
           event.document !== vscode.window.activeTextEditor?.document ||
-          event.document.version !== version
+          event.document.version !== version ||
+          !vscode.window.activeTextEditor.selection.isEmpty ||
+          event.document.offsetAt(vscode.window.activeTextEditor.selection.active) !== cursor
         )
           return;
         void vscode.commands.executeCommand("editor.action.inlineSuggest.trigger");

@@ -2,7 +2,7 @@
   "name": "ds-fim",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "ds-fim",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -136,6 +136,11 @@
         "title": "%command.suggestTestFile%",
         "category": "%category%",
         "icon": "$(beaker)"
+      },
+      {
+        "command": "dsFim.resetProfiles",
+        "title": "%command.resetProfiles%",
+        "category": "%category%"
       }
     ],
     "menus": {
@@ -270,10 +275,7 @@
             "scope": "application",
             "type": "string",
             "order": 3,
-            "enum": [
-              "deepseek",
-              "openai-compatible"
-            ],
+            "enum": ["deepseek", "openai-compatible"],
             "enumDescriptions": [
               "%config.provider.deepseek%",
               "%config.provider.openai%"
@@ -320,6 +322,36 @@
             "order": 7,
             "default": true,
             "markdownDescription": "%config.autoRetrigger%"
+          },
+          "dsFim.reuseSuggestions": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%config.reuseSuggestions%"
+          },
+          "dsFim.adaptiveDebounce": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%config.adaptiveDebounce%"
+          },
+          "dsFim.completionLength": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "single",
+              "multi"
+            ],
+            "default": "auto",
+            "markdownDescription": "%config.completionLength%"
+          },
+          "dsFim.personalize": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%config.personalize%"
+          },
+          "dsFim.predictEdits": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "%config.predictEdits%"
           }
         }
       },

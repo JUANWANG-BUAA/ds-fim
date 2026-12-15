@@ -5,6 +5,8 @@ import type { FeedbackStats, FeedbackTracker } from "./feedback.ts";
 import { COMMAND } from "./ids.ts";
 import type { ApiKeyStore } from "./secrets.ts";
 import {
+  type Behavior,
+  readBehavior,
   isEnabled,
   getProjectModel,
   projectControlledFields,
@@ -17,6 +19,7 @@ import { type FimStatusBar, type StatusKind } from "./statusBar.ts";
 
 export const SIDEBAR_VIEW_ID = "dsFim.sidebar";
 const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([
+  COMMAND.resetProfiles,
   COMMAND.testApiKey,
   COMMAND.selectModel,
   COMMAND.setApiKey,
@@ -25,7 +28,7 @@ const SIDEBAR_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 const CONTEXT_MODES = new Set<FimContextMode>(["fast", "balanced", "rich", "custom"]);
 
-export type SidebarSnapshot = {
+export type SidebarSnapshot = Behavior & {
   enabled: boolean;
   model: string;
   provider: FimProviderId;
@@ -108,6 +111,7 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
     const parts = this.completion.lastParts;
     const config = readFimConfig();
     return {
+      ...readBehavior(),
       enabled: isEnabled(),
       model: config.model,
       provider: config.provider,
@@ -165,6 +169,10 @@ export class DsFimSidebarProvider implements vscode.WebviewViewProvider {
         CONTEXT_MODES.has(body.value as FimContextMode)
       ) {
         await updateSettings({ contextMode: body.value });
+      } else if (body.key === "completionLength") {
+        if (body.value === "auto" || body.value === "single" || body.value === "multi") {
+          await updateSettings({completionLength: body.value});
+        }
       } else if (body.key !== "contextMode" && typeof body.value !== "string") {
         await updateSettings({ [body.key]: body.value });
       }
@@ -205,6 +213,12 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     ["maxExtraFiles", "Extra files", 0, 8],
     ["timeoutMs", "Timeout (ms)", 500, 120000],
     ["temperature", "Temperature", 0, 2],
+  ] as const;
+  const behaviorChecks = [
+    ["reuseSuggestions", "Reuse matching suggestions"],
+    ["adaptiveDebounce", "Adapt delay to typing speed"],
+    ["personalize", "Learn from local acceptance counts"],
+    ["predictEdits", "Predict the next edit locally"],
   ] as const;
   const checks = [
     ["includeOpenTabs", "Include open tabs"],
@@ -295,6 +309,18 @@ function renderSidebar(webview: vscode.Webview, nonce: string, state: SidebarSna
     </select>
     <p id="scope"></p>
   </section>
+  <details id="behavior">
+    <summary>${tr("Completion behavior")}</summary>
+    <label class="label" for="completionLength">${tr("Completion length")}</label>
+    <select id="completionLength" data-setting="completionLength">
+      <option value="auto">${tr("Automatic")}</option>
+      <option value="single">${tr("Single line")}</option>
+      <option value="multi">${tr("Allow multiple lines")}</option>
+    </select>
+    ${behaviorChecks.map(([key, label]) => `<label class="check"><input type="checkbox" data-setting="${key}">${tr(label)}</label>`).join("")}
+    <p>${tr("Only language counts are saved. Resetting them keeps the overall statistics.")}</p>
+    <button data-command="${COMMAND.resetProfiles}">${tr("Reset workspace preferences")}</button>
+  </details>
   <details id="advanced">
     <summary>${tr("Advanced settings")}</summary>
     <p id="presetHint">${tr("Editing context limits switches to Custom.")}</p>

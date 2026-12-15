@@ -95,6 +95,11 @@ export async function showStatusMenu(keys: ApiKeyStore, status: FimStatusBar): P
       command: COMMAND.cycleCandidate,
     },
     {
+      label: vscode.l10n.t("$(edit) Suggest Next Edit"),
+      action: "command",
+      command: COMMAND.suggestNextEdit,
+    },
+    {
       label: vscode.l10n.t("$(check) Test API Key"),
       action: "command",
       command: COMMAND.testApiKey,
